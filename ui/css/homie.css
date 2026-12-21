@@ -49,6 +49,37 @@
    how you test. */
 .homie-kiosk, .homie-kiosk * { cursor: none !important; }
 
+/* ======================================================================
+   Screensaver: the whole screen goes to Homie (screensaver.js). A flat
+   fill, one sprite and two lines of text; he is moved by a transform set
+   once a second, not by a running animation.
+   ====================================================================== */
+.hs {
+  position: absolute;
+  left: 0; top: 0;
+  width: 100%; height: 100%;
+  z-index: 50;
+  display: none;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font);
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: none;
+}
+.hs.is-on, .hs.is-catching { display: block; }
+/* Just woken by a touch: invisible, but still in the way until the finger
+   lifts, so the touch does not also press what is underneath. */
+.hs.is-catching:not(.is-on) { background: transparent; }
+.hs.is-catching:not(.is-on) .hs-box { display: none; }
+.hs-box { position: absolute; left: 0; top: 0; text-align: center; }
+.hs-box .homie-sprite { margin: 0 auto; }
+.hs-title { margin-top: 0.3em; font-size: 1em; line-height: 1.2; font-weight: 600; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hs-sub { min-height: 1.3em; font-size: 0.78em; line-height: 1.3; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Nothing underneath needs painting while he has the screen. */
+.is-saving > :not(.hs) { visibility: hidden; }
+
 /* Homie waiting while a page finds out which hub it is talking to. */
 .homie-wait {
   display: flex;
@@ -149,6 +180,9 @@
 }
 .hp-tab.is-on .homie-icon { opacity: 1; }
 .hp-tab.is-hot { background: var(--teal); color: #10231f !important; }
+/* Voice search cannot be offered on this screen: greyed, with the reason. */
+.hp-tab.is-unavailable { color: var(--ink-3) !important; }
+.hp-tab.is-unavailable .homie-icon { opacity: 0.3; }
 .hp-tab.is-hot small, .hp-tab.is-hot .hp-key { color: #10231f; border-color: #10231f; }
 
 /* The auto-cycle timer: a stepped bar under the two view tabs. */
@@ -262,6 +296,22 @@
   overflow: hidden;
 }
 .hp-hint b { color: var(--ink); font-weight: 600; }
+.hp-hint b:empty { display: none; }
+/* The knob is scrolling a list instead of changing the volume: say so in a
+   lit strip, where the volume hint normally is. */
+.hp-hint.is-list { align-self: stretch; background: #12332e; color: var(--ink); box-shadow: inset 0 3px 0 var(--teal); }
+.hp-hint.is-list b { margin-right: 10px; padding: 3px 8px; background: var(--teal); color: #10231f; font-weight: 700; }
+.hp.is-listing .hp-vol { opacity: 0.55; }
+/* A turn of the knob in volume mode: for a moment the whole bar is the
+   volume, so the first click is seen from across the room. */
+.hp-bottom.is-vol .hp-hint { display: none; }
+.hp-bottom.is-vol .hp-vol { flex: 1 1 auto; border-left: 0; gap: 16px; padding: 0 18px; background: var(--bg-3); box-shadow: inset 0 3px 0 var(--teal); }
+.hp-bottom.is-vol .hp-segs { flex: 1 1 auto; gap: 4px; }
+.hp-bottom.is-vol .hp-seg { flex: 1 1 0; width: auto; height: 30px; }
+.hp-bottom.is-vol .hp-seg:not(.is-on):not(.is-ghost) { background: var(--line); }
+.hp-bottom.is-vol .hp-volnum { flex: 0 0 64px; font-size: 30px; color: var(--teal); }
+.hp-bottom.is-vol .hp-vol.is-loud .hp-volnum { color: var(--coral); }
+.hp-bottom.is-vol .hp-vol.is-ducked .hp-volnum { flex: 0 0 auto; font-size: 14px; color: var(--gold); }
 .hp-vol {
   flex: 0 0 344px;
   height: 54px;
@@ -461,6 +511,7 @@
 .hp-search.is-live { border-color: var(--teal); }
 .hp-search-text { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hp-search-text.is-placeholder { color: var(--ink-3); font-weight: 400; }
+.hp-search-text small { margin-right: 10px; font-size: 14px; font-weight: 600; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.04em; }
 .hp-caret { display: inline-block; width: 3px; height: 26px; margin-left: 3px; background: var(--teal); vertical-align: -4px; animation: hp-blink 1s steps(2, start) infinite; }
 @keyframes hp-blink { to { visibility: hidden; } }
 
@@ -683,6 +734,10 @@
 .hf-field { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; margin: 8px 8px 2px; padding: 0 12px; height: 48px; border: 2px solid var(--teal-dim); background: var(--bg-2); }
 .hf-field input { flex: 1 1 auto; min-width: 0; height: 40px; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: 17px; -webkit-appearance: none; appearance: none; }
 .hf-field input::placeholder { color: var(--ink-3); }
+.hf-field { padding-right: 4px; }
+.hf-mic { flex: 0 0 44px; height: 40px; display: flex !important; align-items: center; justify-content: center; border: 2px solid var(--teal-dim) !important; touch-action: none; -webkit-user-select: none; user-select: none; }
+.hf-mic.is-off { display: none !important; }
+.hf-mic.is-live { background: #12332e !important; border-color: var(--teal) !important; }
 
 .hf-sheet { position: absolute; left: 0; right: 0; top: 52px; bottom: 0; display: none; flex-direction: column; padding: 16px 8px 12px; background: var(--bg); }
 .hf-sheet.is-on { display: flex; }

@@ -8,6 +8,7 @@
  *   name   the person's name on a phone, null on a shared screen
  *   zone   a speaker to tune in to straight away, or null
  *   url    optional: the WebSocket address, when it is not this page's host
+ *   voice  optional: false when /homie/health said the hub cannot do voice
  *
  * hub/PROTOCOL.md is the contract, and everything that knows what goes over
  * the wire is in this file: the three "Wire" sections below build the frames
@@ -16,6 +17,8 @@
  *
  * What it adds to the mock's shape (all optional for a view to use):
  *   hub.onNotice(fn)   fn({ text }) when the hub refuses a command and says why
+ *   hub.canVoice()     { ok: true }, or { ok: false, reason, short } when voice
+ *                      search cannot be offered on this screen
  *   hub.setName(name)  change this screen's guest name
  *   hub.status()       connection facts, for debugging
  *   hub.close()        stop for good
@@ -34,8 +37,12 @@
   var OPEN_WAIT_MS = 8000;        // no welcome in this long: try again
   var REPLY_WAIT_MS = 8000;       // give up on a command's reply
   var BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
-  var NUDGE_MS = 60;              // a spinning knob sends at most one nudge per this
+  var VOL_SEND_MS = 60;           // a spinning knob sends at most one volume per this
+  var VOL_HOLD_MS = 1500;         // our own volume outranks the hub's for this long
   var VOICE_NOTICE_MS = 4500;     // how long "voice is not set up" stays up
+  var MIN_TALK_MS = 300;          // a recording shorter than this is a slip, not a search
+  var TALK_WAIT_MS = 5000;        // give up if the hub never says "listening"
+  var UPLOAD_WAIT_MS = 20000;     // give up on sending a recording
   var VOICE_ASKED_MS = 6000;      // an error this soon after asking is ours
   var OFFSET_SLACK_MS = 20;       // ignore offset changes smaller than this
 
@@ -71,10 +78,16 @@
     var offset = 0, samples = [], lastRtt = null;
     var lastRaw = null;               // the hub's latest state, untouched
     var cmdSeq = 0, pending = {};     // id -> { done, timer }
-    var nudge = 0, nudgeTimer = null;
+    var vol = null;                   // { value, until, acked } while our own volume is showing
+    var volSendTimer = null, volDirty = false, volHoldTimer = null;
     var notices = [];
     var askedVoiceAt = 0, prevPhase = 'off', episode = null, hold = null, holdTimer = null;
     var wallAt = Date.now(), tickAt = mono(), jumpTimer = null;
+    var recorder = H.createRecorder ? H.createRecorder() : null;
+    var talk = null;                  // { saw, recording, timer } from button down to hand-over
+    var upload = null;                // the recording on its way to the hub
+    // Where the hub's http side is: the WebSocket address without its path.
+    var httpBase = url.replace(/^ws/, 'http').replace(/\/homie\/ws.*$/, '');
 
     function mono() { return window.performance && performance.now ? performance.now() : Date.now(); }
 
@@ -348,13 +361,121 @@
     }
     function dropHold() { hold = null; clearTimeout(holdTimer); }
 
+    /* ---- Volume that follows the knob --------------------------------- */
+    /* A turn of the knob shows at once: the store gets the new level
+       before the hub has heard of it, and the level is sent as an absolute
+       number, so what the hub ends up with is what the screen showed. While
+       the knob is moving, states from the hub still carry older levels
+       (each click is answered a little later); showing those would make
+       the readout jump backwards. So our own level outranks the hub's
+       until the hub has answered the last command and reports that level,
+       or until the knob has been still for a moment. */
+    function showVolume(v) {
+      var s = store.get();
+      if (!open || !s.zone) return;      // nothing to control: fail quietly
+      v = level(v, s.volume);
+      if (!vol && v === s.volume) return;
+      vol = { value: v, until: Date.now() + VOL_HOLD_MS, acked: false };
+      clearTimeout(volHoldTimer);
+      volHoldTimer = setTimeout(releaseVolume, VOL_HOLD_MS + 20);
+      if (v !== s.volume) store.set({ volume: v, outputVolume: s.ducked ? s.outputVolume : v });
+      if (volSendTimer) { volDirty = true; return; }
+      sendVolume();
+    }
+    function sendVolume() {
+      var mine = vol;
+      volDirty = false;
+      if (!mine) return;
+      clearTimeout(volSendTimer);
+      volSendTimer = setTimeout(function () {
+        volSendTimer = null;
+        if (volDirty) sendVolume();
+      }, VOL_SEND_MS);
+      var sent = cmd('setVolume', { volume: mine.value }, function (reply) {
+        if (vol !== mine) return;         // the knob has moved on since
+        if (reply.ok) { mine.acked = true; return; }
+        releaseVolume();                  // refused: show what is really set
+        if (reply.error) notify(text(reply.error));
+      });
+      if (!sent) releaseVolume();
+    }
+    function dropVolume() { vol = null; clearTimeout(volHoldTimer); }
+    function releaseVolume() { dropVolume(); apply(); }
+    function volumeRules(s) {
+      if (!vol) return;
+      if ((vol.acked && s.volume === vol.value) || Date.now() >= vol.until) { dropVolume(); return; }
+      s.volume = vol.value;
+      if (!s.ducked) s.outputVolume = vol.value;
+      // Homie reads the level out from the event: keep him on the same number.
+      var e = s.event;
+      if (e && (e.type === 'volume' || e.type === 'loud') && e.data.volume !== vol.value) {
+        s.event = Object.assign({}, e, { data: Object.assign({}, e.data, { volume: vol.value }) });
+      }
+    }
+
+    /* ---- Press to talk: recording and sending -------------------------- */
+    /* PROTOCOL.md, "Voice search". Button down: voiceStart goes to the hub
+       and, at the same moment, the microphone is asked for, so it is open
+       by the time the hub has lowered the music and says "listening". That
+       is when recording starts. Button up: voiceStop, then the recording is
+       posted to /homie/voice/<this screen's id>. */
+    function canVoice() {
+      if (opts.voice === false) return { ok: false, reason: "Voice search isn't set up yet.", short: 'not set up yet' };
+      if (!recorder || !recorder.available()) return { ok: false, reason: "Homie can't hear on this screen.", short: 'no microphone here' };
+      return { ok: true };
+    }
+    function endTalk() {
+      if (!talk) return;
+      clearTimeout(talk.timer);
+      talk = null;
+      recorder.cancel();
+    }
+    function record() {
+      if (!talk || talk.recording || !talk.saw || !recorder.ready()) return;
+      talk.recording = recorder.start(function () { hub.voiceStop(); });   // the 15 second cap
+    }
+    function followTalk(s) {
+      if (!talk) return;
+      var v = s.voice;
+      if (v.phase === 'listening' && v.owner === hub.id) { talk.saw = true; record(); }
+      else if (talk.saw || v.phase === 'error') endTalk();   // the hub closed it under us
+    }
+    function sendRecording(blob) {
+      var xhr = new XMLHttpRequest();
+      var failed = function () {
+        if (upload !== xhr) return;
+        upload = null;
+        cmd('voiceCancel');
+        notify("Homie couldn't send that. Try again.");
+      };
+      upload = xhr;
+      try {
+        xhr.open('POST', httpBase + '/homie/voice/' + encodeURIComponent(hub.id), true);
+        xhr.timeout = UPLOAD_WAIT_MS;
+        xhr.setRequestHeader('Content-Type', blob.type || 'audio/webm');
+        xhr.onload = function () {
+          if (xhr.status >= 200 && xhr.status < 300) { if (upload === xhr) upload = null; }
+          else failed();
+        };
+        xhr.onerror = xhr.ontimeout = failed;
+        xhr.send(blob);
+      } catch (e) { failed(); }
+    }
+    function dropUpload() {
+      var xhr = upload;
+      upload = null;
+      if (xhr) { try { xhr.abort(); } catch (e) { /* already finished */ } }
+    }
+
     function apply() {
       if (!lastRaw) return;
       var s = tidy(lastRaw);
       if (s.me.id) hub.id = s.me.id;
       s.voice = voiceRules(s.voice);
+      volumeRules(s);
       if (s.zone) wantZone = s.zone.id;
       store.set(s);
+      followTalk(s);
     }
 
     /* ================================================================ */
@@ -394,6 +515,12 @@
       samples = [];
       Object.keys(pending).forEach(function (id) { settle(id, { ok: false }); });
       dropHold();
+      endTalk();
+      dropUpload();
+      dropVolume();
+      clearTimeout(volSendTimer);
+      volSendTimer = null;
+      volDirty = false;
       prevPhase = 'off';
       episode = null;
       // Keep what was on screen, but nobody is listening any more.
@@ -451,20 +578,15 @@
       next: function () { ask('next'); },
       previous: function () { ask('previous'); },
 
-      setVolume: function (v) { cmd('setVolume', { volume: level(v, store.get().volume) }); },
-      /* The first click goes at once; clicks that follow within a few
-         milliseconds are added up and sent as one. */
+      /* Both show the new level at once and send it as an absolute number
+         (see "Volume that follows the knob"). The first click goes to the
+         hub immediately; while the knob keeps turning, at most one command
+         goes every few milliseconds, carrying the latest level. */
+      setVolume: function (v) { showVolume(v); },
       nudgeVolume: function (delta) {
         delta = num(delta, 0);
         if (!delta) return;
-        if (nudgeTimer) { nudge += delta; return; }
-        cmd('nudgeVolume', { delta: delta });
-        nudgeTimer = setTimeout(function () {
-          nudgeTimer = null;
-          var d = nudge;
-          nudge = 0;
-          if (d) hub.nudgeVolume(d);
-        }, NUDGE_MS);
+        showVolume((vol ? vol.value : store.get().volume) + delta);
       },
 
       playQueueItem: function (index) { ask('playQueueItem', { index: index }); },
@@ -481,13 +603,53 @@
       },
       playPick: function (id) { ask('playPick', { id: id }); },
 
+      canVoice: canVoice,
       voiceStart: function () {
-        if (!tuned()) return;
+        if (!tuned() || !open) return;
+        var can = canVoice();
+        if (!can.ok) { notify(can.reason); return; }
+        endTalk();
+        dropUpload();
         askedVoiceAt = Date.now();
+        var mine = talk = { saw: false, recording: false, timer: null };
+        mine.timer = setTimeout(function () { if (talk === mine && !mine.saw) endTalk(); }, TALK_WAIT_MS);
+        recorder.prepare(function () {
+          if (talk === mine) record();
+        }, function () {
+          if (talk !== mine) return;
+          endTalk();
+          cmd('voiceCancel');
+          notify("Homie can't use the microphone here.");
+        });
         ask('voiceStart');
       },
-      voiceStop: function () { cmd('voiceStop'); },
+      voiceStop: function () {
+        var mine = talk;
+        talk = null;
+        if (!mine) {
+          // Nothing of ours was being recorded, so there is nothing to wait for.
+          var v = store.get().voice;
+          if (v.phase === 'listening' && v.owner === hub.id) cmd('voiceCancel');
+          return;
+        }
+        clearTimeout(mine.timer);
+        if (!mine.recording) {
+          // Let go before the microphone or the hub was ready. (A plain slip
+          // of the finger is caught by the screen, which cancels instead.)
+          recorder.cancel();
+          cmd('voiceCancel');
+          notify("Homie wasn't ready to listen. Hold search and try again.");
+          return;
+        }
+        cmd('voiceStop');
+        recorder.stop(function (blob, ms) {
+          if (!blob || ms < MIN_TALK_MS || blob.size < 200) { cmd('voiceCancel'); return; }
+          sendRecording(blob);
+        });
+      },
       voiceCancel: function () {
+        endTalk();
+        dropUpload();
         if (hold) { dropHold(); apply(); }
         cmd('voiceCancel');
       },
@@ -509,13 +671,19 @@
         cmd('setName', { name: name });
       },
       status: function () {
-        return { url: url, open: open, attempt: attempt, offset: Math.round(offset), rtt: lastRtt, zone: wantZone };
+        return {
+          url: url, open: open, attempt: attempt, offset: Math.round(offset), rtt: lastRtt, zone: wantZone,
+          talking: !!talk, recording: !!(talk && talk.recording), uploading: !!upload
+        };
       },
       close: function () {
         closed = true;
         clearTimeout(retryTimer);
         clearInterval(jumpTimer);
-        clearTimeout(nudgeTimer);
+        clearTimeout(volSendTimer);
+        clearTimeout(volHoldTimer);
+        endTalk();
+        dropUpload();
         window.removeEventListener('online', nudgeRetry);
         document.removeEventListener('visibilitychange', onVisible);
         if (ws) drop();

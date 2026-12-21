@@ -5,8 +5,13 @@
  *
  *   var homie = H.createCompanion(hub, { kind: 'panel' });   // or 'phone', 'board'
  *   homie.attach(canvas, { scale: 5 });
- *   homie.onChange(function (now) { now.mood, now.line, now.who, now.style });
+ *   homie.onChange(function (now) { now.mood, now.line, now.who, now.style, now.reaction });
  *   homie.react('knob', { dir: 1 });   // things only this screen knows about
+ *   homie.say('Hold search while you talk.');   // a line from this screen
+ *
+ * now.reaction is null, or { anim, flip, at } while a reaction is playing:
+ * enough for another canvas (the screensaver's big Homie) to play the same
+ * thing from the same moment.
  *
  * Moods loop for as long as the state stays the same. While music plays the
  * mood is 'dance', and which dance it is comes from the song's genre.
@@ -151,16 +156,19 @@
       var v = s.voice;
       var mine = !v.owner || v.owner === hub.id;
       if (v.phase === 'listening') return 'Homie is listening\u2026';
-      if (v.phase === 'thinking') return 'Homie is looking for \u201c' + short(v.text, TITLE_MAX) + '\u201d\u2026';
+      if (v.phase === 'thinking') {
+        // The real hub has only a recording at this point, not words yet.
+        return v.text ? 'Homie is looking for \u201c' + short(v.text, TITLE_MAX) + '\u201d\u2026' : 'Homie is working out what he heard\u2026';
+      }
       if (v.phase === 'results' && mine) {
         return v.results.length
           ? 'Homie found ' + v.results.length + '. Pick one to add it.'
           : "Homie couldn't find that. Try saying it another way.";
       }
       if (v.phase === 'error' && mine) {
-        return v.reason === 'unavailable'
-          ? "Homie can't hear yet. Add songs from a phone for now."
-          : "Homie didn't catch that. Hold search and try again.";
+        if (v.reason === 'unavailable') return "Homie can't hear yet. Add songs from a phone for now.";
+        // The real hub says what went wrong in voice.text; the mock leaves it empty.
+        return v.text ? short(v.text, 90) : "Homie didn't catch that. Hold search and try again.";
       }
       if (s.playback === 'playing' && s.track) return "Homie's dancing to " + short(s.track.title, TITLE_MAX) + '.';
       if (s.playback === 'paused') return MOOD_LINES.idle;
@@ -185,8 +193,11 @@
       var w = currentWho();
       var mood = pinned || moodFor(s);
       var style = mood === 'dance' ? styleOf(s) : null;
-      var out = { mood: reaction ? reaction.anim : mood, line: currentLine(s), who: w, style: style };
-      var wKey = (w ? w.name + '|' + w.did : '') + '|' + (style ? style.id : '');
+      var out = {
+        mood: reaction ? reaction.anim : mood, line: currentLine(s), who: w, style: style,
+        reaction: reaction ? { anim: reaction.anim, flip: reaction.flip, at: reaction.at } : null
+      };
+      var wKey = (w ? w.name + '|' + w.did : '') + '|' + (style ? style.id : '') + '|' + (reaction ? reaction.at + (reaction.flip ? 'f' : '') : '');
       if (out.mood === lastOut.mood && out.line === lastOut.line && wKey === lastOut.who) return;
       lastOut = { mood: out.mood, line: out.line, who: wKey };
       listeners.forEach(function (fn) { fn(out); });
@@ -252,7 +263,7 @@
       // outranks whatever Homie was still saying about the last event.
       var zoneNow = s.zone ? s.zone.id : '', zoneWas = prev.zone ? prev.zone.id : '';
       if (s.voice.phase !== prev.voice.phase || s.playback !== prev.playback || zoneNow !== zoneWas) {
-        said = null;
+        if (!said || !said.keep) said = null;
         if (zoneNow !== zoneWas) who = null;
       }
       var e = s.event;
@@ -294,9 +305,21 @@
         listeners.push(fn);
         var s = store.get();
         var mood = pinned || moodFor(s);
-        fn({ mood: mood, line: currentLine(s), who: currentWho(), style: mood === 'dance' ? styleOf(s) : null });
+        fn({
+          mood: reaction ? reaction.anim : mood, line: currentLine(s), who: currentWho(), style: mood === 'dance' ? styleOf(s) : null,
+          reaction: reaction ? { anim: reaction.anim, flip: reaction.flip, at: reaction.at } : null
+        });
       },
       react: react,
+      /* A line from the screen itself ("Hold search while you talk."). It
+         stays up for ms even if the scene changes underneath it. */
+      say: function (text, ms) {
+        if (!text) return;
+        ms = ms || 4000;
+        said = { text: short(text, 90), until: Date.now() + ms, keep: true };
+        setTimeout(publish, ms + 30);
+        publish();
+      },
       /* Demo harness: hold a mood whatever the state says. null lets go. */
       pin: function (mood) {
         pinned = mood || null;

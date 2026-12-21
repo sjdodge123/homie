@@ -21,6 +21,7 @@
   var homie = H.createCompanion(hub);
   var panel = H.mountPanel($('panel'), hub, {
     companion: homie,
+    saverMs: 0,   // in the demo the screensaver only starts from its button
     voiceOptions: function () { return nextVoice; }
   });
   var companions = [homie];
@@ -47,11 +48,11 @@
     } else if (name === 'panel') {
       c = house.connect({ label: 'Panel B', zone: FIRST });
       h = H.createCompanion(c, { character: homie.character() });
-      view = H.mountPanel($('panel-b'), c, { companion: h, input: false });
+      view = H.mountPanel($('panel-b'), c, { companion: h, input: false, saverMs: 0 });
     } else {
       c = house.connect({ label: name === 'tv' ? 'TV' : 'Smart display', zone: FIRST });
       h = H.createCompanion(c, { character: homie.character(), kind: 'board' });
-      view = H.mountBoard($(name === 'tv' ? 'board-tv' : 'board-hub'), c, { companion: h });
+      view = H.mountBoard($(name === 'tv' ? 'board-tv' : 'board-hub'), c, { companion: h, saverMs: 0 });
     }
     h.pin(homie.pinned());
     companions.push(h);
@@ -155,6 +156,14 @@
     panel.input({ type: 'preset', n: n, phase: 'down' });
     panel.input({ type: 'preset', n: n, phase: 'up' });
   }
+  /* Search is hold-to-talk: press, keep it down while the pretend voice
+     speaks, then let go. */
+  var holdTimer = null;
+  function holdPreset4(ms) {
+    clearTimeout(holdTimer);
+    panel.input({ type: 'preset', n: 4, phase: 'down' });
+    holdTimer = setTimeout(function () { panel.input({ type: 'preset', n: 4, phase: 'up' }); }, ms);
+  }
   function ensurePlaying() { if (hub.store.get().playback === 'stopped') hub.play(); }
   var ACTIONS = {
     'screen-zones': function () { hub.voiceCancel(); panel.show('zones'); },
@@ -197,13 +206,18 @@
       ensurePlaying();
       hub.voiceCancel();
       nextVoice = undefined;
-      tapPreset(4);
+      holdPreset4(5000);
     },
     'voice-nothing': function () {
       hub.voiceCancel();
       nextVoice = { hearNothing: true };
-      tapPreset(4);
+      holdPreset4(1500);
       nextVoice = undefined;
+    },
+    saver: function () {
+      var views = [panel];
+      if (side[current] && side[current].view && side[current].view.saver) views.push(side[current].view);
+      views.forEach(function (v) { if (v.saver) v.saver.show(); });
     },
     'voice-pick': function () { panel.input({ type: 'press' }); },
     'voice-cancel': function () { hub.voiceCancel(); },
@@ -223,6 +237,9 @@
       b.blur(); // so Enter goes back to being the knob
     });
   });
+
+  // The firmware's hook: show that it fires.
+  H.onScreensaver(function (on) { $('saver-out').textContent = 'Homie.onScreensaver(' + on + ')'; });
 
   // Preset 4 on the harness is a real hold: down starts listening, up ends it.
   var hw4 = $('hw-4');

@@ -638,12 +638,14 @@
 
     var player = {
       canvas: canvas,
+      /* name is an animation's name, or an animation itself: the same
+         { ms | beat, base, still, frames } object the ANIMS table holds. */
       play: function (name, o) {
         o = o || {};
-        var anim = ANIMS[name];
-        if (!anim) return;
+        var anim = name && typeof name === 'object' ? name : ANIMS[name];
+        if (!anim || !anim.frames || !anim.frames.length) return;
         cur = {
-          name: name, anim: anim, i: 0, dirty: true,
+          name: typeof name === 'object' ? (name.name || 'custom') : name, anim: anim, i: 0, dirty: true,
           bpm: o.bpm || null, flip: !!o.flip, once: !!o.once, onDone: o.onDone || null,
           origin: o.once ? (o.startAt || Date.now()) : (o.epoch || 0)
         };
@@ -717,9 +719,17 @@
     return c;
   }
 
+  /* Add an animation under a name, so anything that plays by name (the
+     companion, the reactions table, an animation provider) can use it. */
+  function register(name, anim) {
+    if (!name || !anim || !anim.frames || !anim.frames.length) return false;
+    ANIMS[name] = anim;
+    return true;
+  }
+
   H.sprites = {
     W: W, H: HH, GROUND: GROUND,
-    FX: FX, ANIMS: ANIMS,
+    FX: FX, ANIMS: ANIMS, register: register,
     create: create, still: still, drawPose: drawPose, poseOf: poseOf,
     tickMs: tickMs, durationMs: durationMs,
     motion: motion, icon: icon

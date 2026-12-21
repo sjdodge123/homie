@@ -163,6 +163,11 @@
     <label>Character <select id="character"></select></label>
     <label><input id="reduced" type="checkbox"> Reduced motion</label>
     <p class="hx-note">Reduced motion also follows the system setting. Each mood then holds one still pose instead of animating.</p>
+    <div class="hx-row">
+      <button type="button" data-act="saver">Screensaver now</button>
+      <span id="saver-out" class="hx-note"></span>
+    </div>
+    <p class="hx-note">On a device the screensaver starts after two minutes with no input. Here it only starts from this button, on panel A and on the screen beside it. Any touch, knob turn or button on a screen wakes that screen, and that first input does nothing else.</p>
   </fieldset>
 
   <fieldset class="hx-wide">
@@ -179,6 +184,7 @@
 <script src="js/mock-hub.js"></script>
 <script src="js/dance-styles.js"></script>
 <script src="js/homie.js"></script>
+<script src="js/screensaver.js"></script>
 <script src="js/panel.js"></script>
 <script src="js/board.js"></script>
 <script src="js/phone.js"></script>

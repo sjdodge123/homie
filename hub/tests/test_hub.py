@@ -18,7 +18,7 @@ from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestClient, TestServer
 
 from homie_hub import model
-from homie_hub.server import Hub
+from homie_hub.server import Hub, SpeechToText, search_phrase
 
 TOKEN = "test-token"
 PICTURE_PIECES = [b"\xff\xd8" + bytes([n]) * 30000 for n in range(4)]
@@ -190,6 +190,31 @@ class FakeMusicAssistant:
         return None
 
 
+class FakeSpeechToText:
+    """Answers the common transcription request with whatever it is told to."""
+
+    def __init__(self) -> None:
+        self.heard = "Play Stairwell Disco."
+        self.status = 200
+        self.requests: list[dict] = []
+
+    def app(self) -> web.Application:
+        app = web.Application()
+        app.router.add_post("/v1/audio/transcriptions", self.handle)
+        return app
+
+    async def handle(self, request: web.Request) -> web.Response:
+        form = await request.post()
+        clip = form["file"]
+        self.requests.append({
+            "model": form.get("model"), "language": form.get("language"), "filename": clip.filename,
+            "type": clip.content_type, "bytes": len(clip.file.read()), "auth": request.headers.get("Authorization"),
+        })
+        if self.status != 200:
+            return web.json_response({"detail": "broken"}, status=self.status)
+        return web.json_response({"text": self.heard})
+
+
 class ScreenClient:
     """A screen as the hub sees one: a WebSocket that says hello."""
 
@@ -237,6 +262,9 @@ class ScreenClient:
 
 
 class HubTest(unittest.IsolatedAsyncioTestCase):
+    def stt(self):
+        return self._stt
+
     async def asyncSetUp(self) -> None:
         self.fake = FakeMusicAssistant()
         self.ma_server = TestServer(self.fake.app())
@@ -245,7 +273,11 @@ class HubTest(unittest.IsolatedAsyncioTestCase):
             self.ma_server.make_url("/imageproxy/abc").with_query(size="512", fmt="jpg")
         )
         ui = Path(__file__).resolve().parent.parent.parent / "ui"
-        self.hub = Hub(str(self.ma_server.make_url("")).rstrip("/"), TOKEN, ui, {"den display"})
+        self.speech = FakeSpeechToText()
+        self.stt_server = TestServer(self.speech.app())
+        await self.stt_server.start_server()
+        self._stt = SpeechToText(url=str(self.stt_server.make_url("")).rstrip("/"), model="test-model", language="en")
+        self.hub = Hub(str(self.ma_server.make_url("")).rstrip("/"), TOKEN, ui, {"den display"}, self.stt())
         self.client = TestClient(TestServer(self.hub.app()))
         await self.client.start_server()
         for _ in range(100):
@@ -259,6 +291,7 @@ class HubTest(unittest.IsolatedAsyncioTestCase):
             await screen.ws.close()
         await self.client.close()
         await self.ma_server.close()
+        await self.stt_server.close()
 
     async def screen(self, **hello) -> ScreenClient:
         ws = await self.client.ws_connect("/homie/ws")
@@ -374,11 +407,80 @@ class HubTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await screen.cmd("play"))["error"], "Nothing to play yet. Pick something first.")
         self.assertFalse((await screen.cmd("playQueueItem", index=5))["ok"])
 
-    async def test_voice_is_a_polite_not_yet(self) -> None:
+    async def speak(self, screen: ScreenClient, audio: bytes = b"\x1aE\xdf\xa3 pretend webm", kind: str = "audio/webm"):
+        return await self.client.post(f"/homie/voice/{screen.id}", data=audio, headers={"Content-Type": kind})
+
+    async def test_voice_search_end_to_end(self) -> None:
+        panel = await self.screen(zone="bar")
+        other = await self.screen(label="Second panel", zone="bar")
+        self.assertEqual(panel.state["volume"], 60)
+
+        self.assertTrue((await panel.cmd("voiceStart"))["ok"])
+        for screen in (panel, other):
+            state = await screen.until(lambda s: s["voice"]["phase"] == "listening" and s["ducked"])
+            # People still see the level they set; the speaker is really lower.
+            self.assertEqual((state["volume"], state["outputVolume"]), (60, 18))
+            self.assertEqual(state["voice"]["owner"], panel.id)
+            self.assertEqual(state["event"]["type"], "voice")
+        self.assertIn(("players/cmd/volume_set", {"player_id": "bar", "volume_level": 18}), self.fake.calls)
+
+        reply = await self.speak(panel)
+        self.assertEqual(await reply.json(), {"ok": True, "text": "Stairwell Disco", "results": 2})
+        sent = self.speech.requests[0]
+        self.assertEqual((sent["model"], sent["language"], sent["filename"], sent["type"]),
+                         ("test-model", "en", "clip.webm", "audio/webm"))
+        state = await panel.until(lambda s: s["voice"]["phase"] == "results")
+        self.assertEqual(state["voice"]["text"], "Stairwell Disco")
+        self.assertEqual(state["voice"]["results"][0]["title"], "Stairwell Disco")
+        # The music is back up as soon as the talking is over.
+        state = await panel.until(lambda s: not s["ducked"] and s["outputVolume"] == 60)
+        search = next(args for name, args in self.fake.calls if name == "music/search")
+        self.assertEqual(search["search_query"], "Stairwell Disco")
+
+        self.assertTrue((await panel.cmd("voicePick", index=0))["ok"])
+        state = await panel.until(lambda s: s["voice"]["phase"] == "off" and len(s["queue"]) == 4)
+        self.assertEqual(state["queue"][-1]["title"], "Stairwell Disco")
+
+    async def test_voice_cancel_restores_the_volume(self) -> None:
         screen = await self.screen(zone="bar")
         await screen.cmd("voiceStart")
+        await screen.until(lambda s: s["ducked"])
+        await screen.cmd("nudgeVolume", delta=10)  # a wish made while lowered
+        await screen.until(lambda s: s["volume"] == 70 and s["outputVolume"] == 18)
+        await screen.cmd("voiceCancel")
+        state = await screen.until(lambda s: not s["ducked"] and s["voice"]["phase"] == "off")
+        self.assertEqual((state["volume"], state["outputVolume"]), (70, 70))
+
+    async def test_voice_nothing_heard_and_failures(self) -> None:
+        screen = await self.screen(zone="bar")
+        self.speech.heard = "  "
+        await screen.cmd("voiceStart")
+        await screen.until(lambda s: s["voice"]["phase"] == "listening")
+        await self.speak(screen)
         state = await screen.until(lambda s: s["voice"]["phase"] == "error")
-        self.assertEqual(state["voice"]["owner"], screen.id)
+        self.assertIn("didn't catch that", state["voice"]["text"])
+        await screen.until(lambda s: not s["ducked"])
+
+        await screen.until(lambda s: s["voice"]["phase"] == "off", timeout=5)
+        self.speech.status = 500
+        await screen.cmd("voiceStart")
+        await screen.until(lambda s: s["voice"]["phase"] == "listening")
+        self.assertEqual((await self.speak(screen)).status, 502)
+        state = await screen.until(lambda s: s["voice"]["phase"] == "error" and not s["ducked"])
+        self.assertIn("couldn't work out", state["voice"]["text"])
+
+    async def test_voice_only_for_the_screen_that_asked(self) -> None:
+        panel = await self.screen(zone="bar")
+        other = await self.screen(label="Second panel", zone="bar")
+        self.assertEqual((await self.speak(panel)).status, 409)  # not listening
+        await panel.cmd("voiceStart")
+        await panel.until(lambda s: s["voice"]["phase"] == "listening")
+        self.assertEqual((await other.cmd("voiceStart"))["error"], "Homie is already listening to someone else.")
+        self.assertEqual((await self.speak(other)).status, 409)
+        # If the screen that asked goes away, the music must come back up.
+        await panel.ws.close()
+        await other.until(lambda s: not s["ducked"] and s["voice"]["phase"] == "off")
+        self.assertEqual(other.state["outputVolume"], 60)
 
     async def test_position_updates_only_on_a_jump(self) -> None:
         screen = await self.screen(zone="bar")
@@ -390,7 +492,34 @@ class HubTest(unittest.IsolatedAsyncioTestCase):
         await screen.until(lambda s: abs(s["position"] - 95.0) < 0.01)
 
 
+class NoSpeechToTextTest(HubTest):
+    """A hub with no speech-to-text server says so politely."""
+
+    def stt(self):
+        return None
+
+    async def test_voice_search_end_to_end(self) -> None:
+        screen = await self.screen(zone="bar")
+        await screen.cmd("voiceStart")
+        state = await screen.until(lambda s: s["voice"]["phase"] == "error")
+        self.assertIn("isn't set up", state["voice"]["text"])
+        self.assertFalse(state["ducked"])
+        self.assertEqual((await self.speak(screen)).status, 409)
+        self.assertFalse((await (await self.client.get("/homie/health")).json())["voice"])
+
+    test_voice_cancel_restores_the_volume = None
+    test_voice_nothing_heard_and_failures = None
+    test_voice_only_for_the_screen_that_asked = None
+
+
 class ModelTest(unittest.TestCase):
+    def test_search_phrase(self) -> None:
+        self.assertEqual(search_phrase(" Play Stairwell Disco. "), "Stairwell Disco")
+        self.assertEqual(search_phrase("Can you play some jazz?"), "some jazz")
+        self.assertEqual(search_phrase("Player One soundtrack"), "Player One soundtrack")
+        self.assertEqual(search_phrase("search for the Cushion Kings"), "the Cushion Kings")
+        self.assertEqual(search_phrase("..."), "")
+
     def test_idle_queue_with_a_song_left_is_paused(self) -> None:
         item = queue_item("q0", "Song", "Artist", duration=171)
         self.assertEqual(model.playback({"state": "idle", "current_item": item, "elapsed_time": 40}, None), "paused")

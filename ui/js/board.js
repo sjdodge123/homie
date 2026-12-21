@@ -5,7 +5,11 @@
  *   H.mountBoard(element, hub, { companion: homie });
  *
  * It reads the same state and uses the same sprites as the panel, and shows
- * whichever speaker its hub connection is tuned in to. The layout
+ * whichever speaker its hub connection is tuned in to. After opts.saverMs
+ * with nothing happening (0 for never) the screen goes to Homie
+ * (screensaver.js). Nobody touches a board, so a new song or something a
+ * guest does brings the board back; so does a touch on a display that has
+ * touch. The layout
  * is written in em and this file sets the root font size from the size of
  * the element, so one layout fills 1920x1080, 1280x720 and 1024x600.
  */
@@ -24,7 +28,7 @@
   var MAX_ROWS = 5;
 
   H.mountBoard = function (root, hub, opts) {
-    opts = opts || {};
+    opts = Object.assign({ saverMs: 120000 }, opts || {});
     var store = hub.store;
     var homie = opts.companion || H.createCompanion(hub, { kind: 'board' });
     var keys = {};
@@ -192,11 +196,21 @@
     fit();
     render();
 
+    var saver = H.mountScreensaver ? H.mountScreensaver(root, hub, {
+      companion: homie, idleMs: opts.saverMs, wakeOnEvents: true
+    }) : null;
+    function stir() { if (saver && !saver.wake()) saver.poke(); }
+    root.addEventListener('pointerdown', stir);
+    root.addEventListener('wheel', stir);
+
     return {
       fit: fit,
       companion: homie,
+      saver: saver,   // { active(), show(), wake(), poke(), setIdleMs(ms) } or null
+      stir: stir,     // call on any input the page sees (keys, a remote)
       destroy: function () {
         unsubscribe();
+        if (saver) saver.destroy();
         clearInterval(timer);
         clearTimeout(newTimer);
         window.removeEventListener('resize', fit);

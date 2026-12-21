@@ -30,7 +30,7 @@
   /* Calls back with true only for a hub that says it is one. */
   function checkHealth(done) {
     var finished = false;
-    function finish(ok) { if (!finished) { finished = true; done(ok); } }
+    function finish(ok, body) { if (!finished) { finished = true; done(ok, body); } }
     try {
       var xhr = new XMLHttpRequest();
       xhr.open('GET', '/homie/health', true);
@@ -38,11 +38,11 @@
       xhr.onload = function () {
         var body = null;
         try { body = JSON.parse(xhr.responseText); } catch (e) { /* not a hub */ }
-        finish(xhr.status === 200 && !!body && body.ok === true);
+        finish(xhr.status === 200 && !!body && body.ok === true, body);
       };
-      xhr.onerror = xhr.ontimeout = xhr.onabort = function () { finish(false); };
+      xhr.onerror = xhr.ontimeout = xhr.onabort = function () { finish(false, null); };
       xhr.send();
-    } catch (e) { finish(false); }
+    } catch (e) { finish(false, null); }
   }
 
   /* Homie waiting, in place of the page that is about to mount. */
@@ -86,9 +86,12 @@
 
     if (wantsMock()) { go(mock(opts), 'mock'); return; }
 
-    checkHealth(function (ok) {
+    checkHealth(function (ok, health) {
       if (!ok) { go(mock(opts), 'mock'); return; }
-      var hub = H.connectHub({ label: opts.label, kind: opts.kind, name: opts.name || null, zone: opts.zone || null });
+      var hub = H.connectHub({
+        label: opts.label, kind: opts.kind, name: opts.name || null, zone: opts.zone || null,
+        voice: health.voice === false ? false : undefined   // the hub has no speech-to-text to use
+      });
       var waiting = true;
       var stop = hub.store.subscribe(function (s) { if (s.connected) start(); });
       var timer = setTimeout(start, STATE_WAIT_MS);

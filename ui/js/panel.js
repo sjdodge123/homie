@@ -14,14 +14,34 @@
  *     the two by itself until somebody touches something.
  *
  * Hardware, as this panel uses it (the key codes live in input.js):
- *   knob turn    volume on now playing; moves the highlight on lists
- *   knob press   play or pause on now playing; chooses on lists
- *   back         leaves search or the list; from now playing, goes out to
+ *   knob turn    volume, on every screen the panel reaches by itself (now
+ *                playing, up next, idle). The panel flipping between screens
+ *                never changes what the knob does.
+ *   knob press   play or pause; on the idle screen, starts choosing
+ *   back         leaves search or a list; from now playing, goes out to
  *                the list of speakers
+ *
+ * The knob becomes a list scroller only after somebody deliberately goes
+ * into a list: preset 2 for up next, tapping a row, pressing the knob on the
+ * idle screen, opening the speakers, or getting search results. While it
+ * is one, the hint line at the bottom says so in a lit strip and the list
+ * shows a highlight. Back, or a short spell with no input (opts.listMs),
+ * gives the knob back to the volume. The tune-in screen of a panel with no
+ * speaker yet is always a list: there the knob has nothing else to do.
+ *
  *   fifth button the list of speakers, and back out of it again
  *   preset 1     now playing        preset 3   skip
- *   preset 2     up next            preset 4   search: hold to talk, or tap
- *                                              to start and tap to finish
+ *   preset 2     up next            preset 4   search: hold it down and talk,
+ *                                              let go when you have said it
+ *
+ * Search is press-to-talk and nothing else: the microphone is open only
+ * while the button is held (the hub client does the recording). A press
+ * shorter than a third of a second is taken as a slip and cancels. Where
+ * voice cannot be offered (hub.canVoice), the search tab is greyed with the
+ * reason and pressing it only makes Homie say why.
+ *
+ * After a spell with no input (opts.saverMs, 0 for never) the whole screen
+ * goes to Homie (screensaver.js). The input that wakes it only wakes it.
  * The DOM is built once and then patched; nothing re-renders unless the
  * part of the state it shows has changed.
  */
@@ -40,7 +60,7 @@
   function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
 
   H.mountPanel = function (root, hub, opts) {
-    opts = Object.assign({ cycleMs: 8000, resumeMs: 30000, input: true }, opts || {});
+    opts = Object.assign({ cycleMs: 8000, resumeMs: 30000, listMs: 10000, saverMs: 120000, input: true }, opts || {});
     var S = H.sprites;
     var store = hub.store;
     var homie = opts.companion || H.createCompanion(hub);
@@ -48,17 +68,22 @@
     var ui = {
       screen: 'now',     // 'now' | 'queue' | 'zones' (voice and idle are decided by state)
       cycling: true,
+      listFor: null,     // 'queue' | 'idle' while the knob scrolls that screen's list
       cursor: 0,         // highlighted row in up next
       resultCursor: 0,   // highlighted search result
       pickCursor: 0,     // highlighted tile on the idle screen
       zoneCursor: 0,     // highlighted speaker on the tune-in screen
       newQid: null,      // a just-added queue row to point out
       awaitAdd: false,   // this panel asked for a song; its row is on the way
-      holdStart: 0       // when preset 4 went down
+      holdStart: 0,      // when preset 4 went down
+      wokeAt: 0,         // when the screensaver was last woken
+      swallowUp: 0,      // the preset whose press woke it; its release is ignored
+      rearm: false       // an input happened: restart the list timer
     };
     var uiListeners = [];
     var keys = {};       // last rendered value per region
     var cycleTimer = null, resumeTimer = null, hotTimer = null, newTimer = null, howTimer = null, meterTimer = null;
+    var listTimer = null, popTimer = null;
 
     /* ---------------------------------------------------------------- */
     /* Build                                                             */
@@ -92,6 +117,8 @@
       top.appendChild(b);
       return b;
     });
+    var talkSmall = tabs[3].querySelector('small');
+    function voiceAbility() { return hub.canVoice ? hub.canVoice() : { ok: true }; }
     var cycleBar = el('i', 'hp-cycle');
     top.appendChild(cycleBar);
     root.appendChild(top);
@@ -182,7 +209,7 @@
     var picksBox = el('div', 'hp-picks');
     var howto = el('div', 'hp-howto');
     var HOW = [
-      { icon: 'knob', text: 'Turn the knob to choose, press it to play.' },
+      { icon: 'knob', text: 'Press the knob, turn it to choose, press again to play.' },
       { icon: 'mic', text: 'Hold button 4 and say a song or an artist.' },
       { icon: 'phone', text: 'Anyone can add songs from their phone.' }
     ];
@@ -228,6 +255,8 @@
     var hint = el('div', 'hp-hint');
     hint.appendChild(S.icon('knob', MUTED, 3));
     var hintText = el('span');
+    var hintLead = el('b'), hintRest = el('span');
+    hintText.appendChild(hintLead); hintText.appendChild(hintRest);
     hint.appendChild(hintText);
     var vol = el('div', 'hp-vol');
     vol.appendChild(S.icon('vol', INK, 3));
@@ -276,6 +305,7 @@
         var scr = activeScreen(store.get());
         if (scr === 'now' || scr === 'queue') {
           ui.screen = scr === 'now' ? 'queue' : 'now';
+          ui.listFor = null;
           render();
         }
         scheduleFlip();
@@ -291,6 +321,7 @@
     }
     /* Any touch, turn or press: stop cycling, start again after a quiet spell. */
     function touched() {
+      ui.rearm = true;   // render() restarts the list timer once it knows the screen
       if (ui.cycling) setCycling(false);
       clearTimeout(resumeTimer);
       if (opts.resumeMs > 0) resumeTimer = setTimeout(function () { setCycling(true); }, opts.resumeMs);
@@ -308,33 +339,83 @@
       ui[key] = Math.max(0, Math.min(length - 1, ui[key] + dir));
     }
 
-    function onInput(a) {
+    /* What the knob is doing right now: 'volume', 'list', or 'none' (voice
+       search before there are results). */
+    function knobMode(s, scr) {
+      if (scr === 'zones') return 'list';
+      if (scr === 'voice') return s.voice.phase === 'results' && s.voice.results.length ? 'list' : 'none';
+      return ui.listFor === scr ? 'list' : 'volume';
+    }
+    /* Somebody has gone into the list on this screen on purpose. */
+    function enterList(scr) { ui.listFor = scr; }
+    /* No input for a spell: the knob goes back to the volume, and a list
+       that was opened on top of the music (speakers, search results) closes. */
+    function armList() {
+      clearTimeout(listTimer);
       var s = store.get();
       var scr = activeScreen(s);
+      if (knobMode(s, scr) !== 'list' || (scr === 'zones' && !s.zone) || !(opts.listMs > 0)) return;
+      var modal = scr === 'zones' || scr === 'voice';
+      listTimer = setTimeout(function () {
+        var now = store.get();
+        var at = activeScreen(now);
+        if (at === 'zones') { if (now.zone) ui.screen = 'now'; }
+        else if (at === 'voice') { if (now.voice.phase === 'results') hub.voiceCancel(); }
+        ui.listFor = null;
+        render();
+      }, modal ? opts.listMs * 2 : opts.listMs);
+    }
+
+    /* The input that wakes the screensaver only wakes it: it is swallowed,
+       along with the rest of the same gesture (the other clicks of one spin
+       of the knob, the release of the same button). */
+    function wokeSaver(a) {
+      if (!saver) return false;
+      if (saver.wake()) {
+        ui.wokeAt = Date.now();
+        ui.swallowUp = a.type === 'preset' && a.phase === 'down' ? a.n : 0;
+        return true;
+      }
+      if (a.type === 'preset' && a.phase === 'up' && ui.swallowUp === a.n) { ui.swallowUp = 0; return true; }
+      if (Date.now() - ui.wokeAt < 350) return true;
+      saver.poke();
+      return false;
+    }
+
+    function onInput(a) {
+      if (wokeSaver(a)) return;
+      var s = store.get();
+      var scr = activeScreen(s);
+      var mode = knobMode(s, scr);
       if (!(a.type === 'preset' && a.phase === 'up')) touched();
 
       if (a.type === 'turn') {
-        if (scr === 'now') hub.nudgeVolume(a.dir * 2);
-        else {
+        if (mode === 'volume') {
+          hub.nudgeVolume(a.dir * 2);
+          popVolume();
+        } else {
           if (scr === 'queue') moveCursor('cursor', a.dir, s.queue.length);
           else if (scr === 'zones') moveCursor('zoneCursor', a.dir, s.zones.length);
           else if (scr === 'idle') moveCursor('pickCursor', a.dir, s.picks.length);
-          else if (scr === 'voice' && s.voice.phase === 'results') moveCursor('resultCursor', a.dir, s.voice.results.length);
+          else if (scr === 'voice' && mode === 'list') moveCursor('resultCursor', a.dir, s.voice.results.length);
           homie.react('knob', { dir: a.dir });
         }
       } else if (a.type === 'press') {
-        if (scr === 'now') hub.toggle();
-        else if (scr === 'queue') chooseQueue(ui.cursor);
-        else if (scr === 'zones') chooseZone(ui.zoneCursor);
-        else if (scr === 'idle') { if (s.picks.length) choosePick(ui.pickCursor); else hub.play(); }
+        if (scr === 'zones') chooseZone(ui.zoneCursor);
         else if (scr === 'voice') {
           if (s.voice.phase === 'results') chooseResult(ui.resultCursor);
           else if (s.voice.phase === 'listening') hub.voiceStop();
-        }
+        } else if (scr === 'idle') {
+          if (mode === 'list') choosePick(ui.pickCursor);
+          else if (s.picks.length) { ui.pickCursor = 0; enterList('idle'); }
+          else hub.play();
+        } else if (mode === 'list') chooseQueue(ui.cursor);
+        else hub.toggle();
       } else if (a.type === 'back') {
         if (scr === 'voice') hub.voiceCancel();
-        else if (scr === 'queue') ui.screen = 'now';
         else if (scr === 'zones') { if (s.zone) ui.screen = 'now'; }
+        else if (mode === 'list') ui.listFor = null;       // the knob is the volume again
+        else if (scr === 'queue') ui.screen = 'now';
         else openZones();
       } else if (a.type === 'menu') {
         // The fifth button: speakers. Also a second way out, in case the
@@ -348,19 +429,30 @@
           if (a.n === 1 || a.n === 2) {
             if (scr === 'voice') hub.voiceCancel();
             ui.screen = a.n === 1 ? 'now' : 'queue';
+            // Asking for up next by its button is going into the list.
+            if (a.n === 2) { if (ui.listFor !== 'queue') ui.cursor = 0; enterList('queue'); }
+            else ui.listFor = null;
           } else if (a.n === 3) hub.next();
         }
       }
       render();
     }
 
-    /* Preset 4 is press-to-talk. Held: listens until let go. Tapped: listens
-       until tapped again (or until the hub decides the phrase has ended). */
+    /* The first click of the knob has to be seen, whatever screen is up: for
+       a moment the whole bottom bar becomes the volume readout. */
+    function popVolume() {
+      bottom.classList.add('is-vol');
+      clearTimeout(popTimer);
+      popTimer = setTimeout(function () { bottom.classList.remove('is-vol'); }, 1500);
+    }
+
+    /* Preset 4 is press-to-talk: it listens for as long as it is held. */
+    var SLIP_MS = 300;   // shorter than this was not meant as a search
     function presetTalk(phase, s) {
       if (phase === 'down') {
-        var mine = s.voice.owner === hub.id;
-        if (s.voice.phase === 'listening' && mine) { ui.holdStart = 0; hub.voiceStop(); return; }
-        if (s.voice.phase === 'listening') return; // somebody else is talking
+        var can = voiceAbility();
+        if (!can.ok) { homie.say(can.reason); return; }
+        if (s.voice.phase === 'listening') return;   // already listening, to this panel or another screen
         if (ui.screen === 'zones') ui.screen = 'now';
         ui.holdStart = Date.now();
         ui.resultCursor = 0;
@@ -368,7 +460,8 @@
       } else if (ui.holdStart) {
         var held = Date.now() - ui.holdStart;
         ui.holdStart = 0;
-        if (held > 450 && store.get().voice.phase === 'listening') hub.voiceStop();
+        if (held < SLIP_MS) { hub.voiceCancel(); homie.say('Hold search down while you talk.', 3500); }
+        else hub.voiceStop();
       }
     }
 
@@ -376,6 +469,7 @@
       if (!store.get().queue[index]) return;
       hub.playQueueItem(index);
       ui.cursor = 0;
+      ui.listFor = null;
       ui.screen = 'now';
     }
     function chooseZone(index) {
@@ -390,6 +484,7 @@
       var p = store.get().picks[index];
       if (!p) return;
       ui.screen = 'now';
+      ui.listFor = null;
       hub.playPick(p.id);
     }
     function chooseResult(index) {
@@ -493,13 +588,18 @@
       var ids = s.queue.map(function (t) { return t.qid + ':' + (t.votes || 0); }).join(',');
       if (changed('queue.rows', ids)) {
         clear(qList);
-        if (!s.queue.length) qList.appendChild(el('div', 'hp-empty', 'Nothing queued yet. Add a song from a phone, or hold search and ask for one.'));
+        if (!s.queue.length) {
+          qList.appendChild(el('div', 'hp-empty', voiceAbility().ok
+            ? 'Nothing queued yet. Add a song from a phone, or hold search and ask for one.'
+            : 'Nothing queued yet. Add a song from a phone.'));
+        }
         s.queue.forEach(function (t, i) {
           var row = trackRow(t, { action: 'Play now' });
           row.addEventListener('click', function (e) {
             touched();
-            if (ui.cursor === i && e.target.classList.contains('hp-row-act')) chooseQueue(i);
-            else ui.cursor = i;
+            var wasList = ui.listFor === 'queue';
+            if (wasList && ui.cursor === i && e.target.classList.contains('hp-row-act')) chooseQueue(i);
+            else { ui.cursor = i; enterList('queue'); }   // touching a row is going into the list
             render();
           });
           qList.appendChild(row);
@@ -509,14 +609,16 @@
         keys['queue.sel'] = null;
       }
       if (ui.cursor >= s.queue.length) ui.cursor = Math.max(0, s.queue.length - 1);
-      if (changed('queue.sel', ui.cursor + '|' + ui.newQid)) {
+      // The highlight only shows while the knob is scrolling this list.
+      var listing = ui.listFor === 'queue';
+      if (changed('queue.sel', (listing ? ui.cursor : 'off') + '|' + ui.newQid)) {
         for (var i = 0; i < qList.children.length; i++) {
           var c = qList.children[i];
           if (!c.classList.contains('hp-row')) continue;
-          c.classList.toggle('is-sel', i === ui.cursor);
+          c.classList.toggle('is-sel', listing && i === ui.cursor);
           c.classList.toggle('is-new', !!ui.newQid && s.queue[i] && s.queue[i].qid === ui.newQid);
         }
-        keepInView(qList, ui.cursor);
+        if (listing) keepInView(qList, ui.cursor);
       }
     }
 
@@ -524,20 +626,27 @@
       var v = s.voice;
       var listening = v.phase === 'listening';
       search.classList.toggle('is-live', listening);
-      if (changed('voice.text', v.phase + '|' + v.text)) {
+      if (changed('voice.text', v.phase + '|' + (v.reason || '') + '|' + v.text)) {
         clear(searchText);
-        if (v.text) {
+        // In the error phase voice.text is the hub's sentence about what
+        // went wrong, not something that was heard; it goes in the body.
+        var heard = v.phase !== 'error' ? v.text : '';
+        if (heard) {
           searchText.className = 'hp-search-text';
-          searchText.appendChild(document.createTextNode(v.text));
+          // Say plainly that this is what Homie heard, so a mishearing shows.
+          if (v.phase === 'results' || v.phase === 'thinking') searchText.appendChild(el('small', null, 'Homie heard'));
+          searchText.appendChild(document.createTextNode(heard));
         } else {
           searchText.className = 'hp-search-text is-placeholder';
-          searchText.appendChild(document.createTextNode(v.phase !== 'error' ? 'Say a song, an artist or a mood'
-            : (v.reason === 'unavailable' ? 'Voice search is not set up yet' : 'Nothing heard')));
+          searchText.appendChild(document.createTextNode(
+            v.phase === 'thinking' ? 'Working out what you said\u2026'
+            : v.phase !== 'error' ? 'Say a song, an artist or a mood'
+            : (v.reason === 'unavailable' ? 'Voice search is not set up yet' : "Homie didn't catch that")));
         }
         if (listening) searchText.appendChild(el('i', 'hp-caret'));
       }
 
-      var bodyKey = v.phase + '|' + (v.reason || '') + '|' + v.results.map(function (t) { return t.id; }).join(',') + '|' + (listening ? s.volume + '>' + s.outputVolume : '');
+      var bodyKey = v.phase + '|' + (v.reason || '') + '|' + (v.phase === 'error' || v.phase === 'results' ? v.text : '') + '|' + v.results.map(function (t) { return t.id; }).join(',') + '|' + (listening ? s.volume + '>' + s.outputVolume : '');
       if (changed('voice.body', bodyKey)) {
         clear(voiceBody);
         clearInterval(meterTimer);
@@ -571,8 +680,8 @@
           meterTimer = setInterval(draw, 220);
 
           var tip = el('div', 'hp-voice-tip');
-          tip.appendChild(el('b', null, 'Let go'));
-          tip.appendChild(document.createTextNode(' when you have said it. If you tapped, tap search again. Back cancels.'));
+          tip.appendChild(el('b', null, 'Keep holding and talk.'));
+          tip.appendChild(document.createTextNode(' Let go when you have said it. Back cancels.'));
           voiceBody.appendChild(tip);
         } else if (v.phase === 'thinking') {
           voiceBody.appendChild(el('div', 'hp-voice-tip', 'Looking through the music\u2026'));
@@ -583,14 +692,14 @@
           voiceBody.appendChild(off);
         } else if (v.phase === 'error') {
           var err = el('div', 'hp-voice-tip');
-          err.appendChild(el('b', null, 'Hold the search button'));
-          err.appendChild(document.createTextNode(' and say a song, an artist or a mood. Press back to leave.'));
+          if (v.text) err.appendChild(el('b', null, v.text + ' '));
+          err.appendChild(document.createTextNode('Hold the search button down and say a song, an artist or a mood. Press back to leave.'));
           voiceBody.appendChild(err);
         } else if (v.phase === 'results') {
           if (!v.results.length) {
             var none = el('div', 'hp-voice-tip');
-            none.appendChild(el('b', null, 'Nothing matched.'));
-            none.appendChild(document.createTextNode(' Hold the search button and try other words, or press back.'));
+            none.appendChild(el('b', null, v.text ? 'Nothing matched \u201c' + v.text + '\u201d.' : 'Nothing matched.'));
+            none.appendChild(document.createTextNode(' If that is not what you said, hold search and say it again. Back leaves.'));
             voiceBody.appendChild(none);
           } else {
             var list = el('div', 'hp-list');
@@ -682,11 +791,12 @@
         keys['idle.sel'] = null;
       }
       if (ui.pickCursor >= s.picks.length) ui.pickCursor = Math.max(0, s.picks.length - 1);
-      if (changed('idle.sel', ui.pickCursor)) {
+      var choosing = ui.listFor === 'idle';
+      if (changed('idle.sel', choosing ? ui.pickCursor : 'off')) {
         for (var i = 0; i < picksBox.children.length; i++) {
-          if (picksBox.children[i].classList.contains('hp-pick')) picksBox.children[i].classList.toggle('is-sel', i === ui.pickCursor);
+          if (picksBox.children[i].classList.contains('hp-pick')) picksBox.children[i].classList.toggle('is-sel', choosing && i === ui.pickCursor);
         }
-        keepInView(picksBox, ui.pickCursor);
+        if (choosing) keepInView(picksBox, ui.pickCursor);
       }
     }
 
@@ -711,18 +821,38 @@
       keys['vol.seen'] = true;
     }
 
+    /* What the hint line says. A pair is [lead, rest]: the lead is shown in
+       a lit strip, and is only used while the knob is scrolling a list that
+       somebody went into on purpose. */
     var HINTS = {
       now: 'Turn for volume \u00b7 press to pause \u00b7 back for speakers',
       nowPaused: 'Turn for volume \u00b7 press to play \u00b7 back for speakers',
-      zones: 'Turn to choose \u00b7 press to tune in',
-      queue: 'Turn to choose \u00b7 press to play it now',
-      idle: 'Turn to choose \u00b7 press to play \u00b7 back for speakers',
+      queue: 'Turn for volume \u00b7 press 2 to scroll this list',
+      queueList: ['Knob scrolls the list', 'press to play \u00b7 back for volume'],
+      idle: 'Turn for volume \u00b7 press to choose something',
+      idleEmpty: 'Turn for volume \u00b7 press to play',
+      idleList: ['Knob is choosing', 'press to play \u00b7 back for volume'],
+      zones: ['Knob is choosing', 'press to tune in \u00b7 back to leave'],
+      zonesFirst: 'Turn to choose \u00b7 press to tune in',
       listening: 'Say a song, an artist or a mood',
       thinking: 'Back to cancel',
-      results: 'Turn to choose \u00b7 press to add \u00b7 back to cancel',
+      results: ['Knob is choosing', 'press to add \u00b7 back to cancel'],
+      resultsNone: 'Hold search to try again \u00b7 back to leave',
       error: 'Hold search to try again \u00b7 back to leave',
       unavailable: 'Back to leave'
     };
+    function hintKeyFor(s, scr) {
+      if (scr === 'voice') {
+        var v = s.voice;
+        if (v.phase === 'error') return v.reason === 'unavailable' ? 'unavailable' : 'error';
+        if (v.phase === 'results') return v.results.length ? 'results' : 'resultsNone';
+        return v.phase;
+      }
+      if (scr === 'zones') return s.zone ? 'zones' : 'zonesFirst';
+      if (scr === 'queue') return ui.listFor === 'queue' ? 'queueList' : 'queue';
+      if (scr === 'idle') return ui.listFor === 'idle' ? 'idleList' : (s.picks.length ? 'idle' : 'idleEmpty');
+      return s.playback === 'paused' ? 'nowPaused' : 'now';
+    }
 
     function render() {
       var s = store.get();
@@ -746,6 +876,12 @@
       tabs[3].classList.toggle('is-on', scr === 'voice');
       tabs[3].classList.toggle('is-hot', scr === 'voice' && s.voice.phase === 'listening');
       top.classList.toggle('is-off', !s.zone);
+      var can = voiceAbility();
+      if (changed('voice.can', can.ok ? 'yes' : can.short)) {
+        tabs[3].classList.toggle('is-unavailable', !can.ok);
+        setText(talkSmall, can.ok ? 'hold and talk' : (can.short || 'not here'));
+        hows[1].style.display = can.ok ? '' : 'none';   // the "hold button 4" tip
+      }
 
       if (scr === 'now') renderNow(s);
       else if (scr === 'queue') renderQueue(s);
@@ -754,9 +890,19 @@
       else renderIdle(s);
 
       renderVolume(s);
-      var hintKey = scr === 'voice' ? (s.voice.phase === 'error' && s.voice.reason === 'unavailable' ? 'unavailable' : s.voice.phase)
-        : (scr === 'now' && s.playback === 'paused' ? 'nowPaused' : scr);
-      setText(hintText, HINTS[hintKey] || '');
+      // Leaving a screen by any route ends its list mode.
+      if (ui.listFor && ui.listFor !== scr) ui.listFor = null;
+
+      var h = HINTS[hintKeyFor(s, scr)] || '';
+      var listHint = typeof h !== 'string';
+      setText(hintLead, listHint ? h[0] : '');
+      setText(hintRest, listHint ? h[1] : h);
+      hint.classList.toggle('is-list', listHint);
+      root.classList.toggle('is-listing', listHint);
+      if (listHint) bottom.classList.remove('is-vol');   // the strip must be seen at once
+
+      // Every input restarts the wait before the knob goes back to the volume.
+      if (ui.rearm) { ui.rearm = false; armList(); }
     }
 
     /* ---------------------------------------------------------------- */
@@ -765,6 +911,9 @@
     var unsubscribe = store.subscribe(function (s, prev) {
       // A song this panel did not add: point it out if the list is showing.
       var e = s.event;
+      // Results have just arrived for this panel's search: the wait before
+      // they close by themselves starts now, not when the button was let go.
+      if (s.voice.phase === 'results' && prev.voice.phase !== 'results' && s.voice.owner === hub.id) ui.rearm = true;
       if (e && (!prev.event || prev.event.seq !== e.seq)) {
         if (e.type === 'added' && ui.awaitAdd && !e.data.by) {
           ui.awaitAdd = false;
@@ -782,6 +931,13 @@
       if (activeScreen(s) === 'now') renderProgress(s);
     }, 1000);
     var stopInput = opts.input ? H.createInput(onInput, { wheelTarget: root }) : null;
+    // The screensaver. Not while this panel is in the middle of a search.
+    var saver = H.mountScreensaver ? H.mountScreensaver(root, hub, {
+      companion: homie, idleMs: opts.saverMs,
+      busy: function () { var v = store.get().voice; return v.phase !== 'off' && v.owner === hub.id; }
+    }) : null;
+    // Touches that are not button presses (dragging a list) count as activity too.
+    root.addEventListener('pointerdown', function () { if (saver) saver.poke(); });
     // A long press on a touch screen must not open the browser's menu.
     root.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 
@@ -802,9 +958,11 @@
       onUi: function (fn) { uiListeners.push(fn); notifyUi(); },
       screen: function () { return activeScreen(store.get()); },
       companion: homie,
+      saver: saver,   // { active(), show(), wake(), poke(), setIdleMs(ms) } or null
       destroy: function () {
         unsubscribe();
-        [cycleTimer, resumeTimer, hotTimer, newTimer].forEach(clearTimeout);
+        if (saver) saver.destroy();
+        [cycleTimer, resumeTimer, hotTimer, newTimer, listTimer, popTimer].forEach(clearTimeout);
         [howTimer, meterTimer, progressTimer].forEach(clearInterval);
         if (stopInput) stopInput();
       }

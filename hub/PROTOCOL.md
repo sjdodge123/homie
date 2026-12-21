@@ -112,7 +112,44 @@ Tracks from the hub may carry three fields beyond those in `state.js`:
 For tracks from a search, `id` is the music system's address for the item. For
 the playing track and queued tracks it is the queue item id.
 
-## Not there yet
+## Voice search
 
-Voice search needs a speech-to-text step. Until it exists, `voiceStart` sets
-`state.voice.phase` to `error` for a moment and then back to `off`.
+Press-to-talk, used only to fill in a search. `/homie/health` reports
+`"voice": true` when the hub has a speech-to-text server to use.
+
+1. The button goes down: the screen sends `voiceStart`. The hub lowers the
+   speaker (`state.ducked` is true, `state.outputVolume` drops, `state.volume`
+   keeps the level people set), sets `state.voice.phase` to `listening` with
+   this screen as `owner`, and emits a `voice` event. Start recording when the
+   state says `listening`, so the music is already down.
+2. The button comes up: the screen sends `voiceStop`, then uploads what it
+   recorded:
+
+       POST /homie/voice/<screen id>
+       Content-Type: audio/webm        (whatever the recorder produced)
+       <the recording as the body>
+
+   Compressed audio is best on a Bluetooth link: `MediaRecorder` with
+   `audio/webm;codecs=opus` gives a few kilobytes per second. WAV, Ogg, MP4
+   and MP3 are also accepted. The limit is about 3 MB.
+3. The hub raises the music again, sets `phase` to `thinking`, turns the
+   recording into text and searches for it.
+4. `phase` becomes `results`, with `text` (what will be searched for, lead-in
+   words such as "play" removed) and `results` (tracks). `voicePick` with an
+   `index` adds one to the queue and closes the search. `voiceCancel` closes
+   it. Results close by themselves after a minute.
+
+If nothing was heard, or the speech server fails, `phase` is `error` for a few
+seconds with a sentence in `text` to show, then `off`. With no speech server
+set up, `voiceStart` goes straight to that `error`.
+
+Only the screen that started a voice search may upload to it. Other screens on
+the same speaker see Homie listen and the volume lowered. If that screen goes
+away mid-search the hub closes the search and restores the volume. A volume
+change made while the music is lowered is remembered and applied afterwards.
+
+The microphone is only available to a page the browser considers secure. A hub
+on a home network is plain http, so a kiosk must be started with the hub's
+address marked as trusted (the panel firmware does this). On a phone, voice
+search needs the hub to be served over https; until then, hide the button
+there when `navigator.mediaDevices` is missing.

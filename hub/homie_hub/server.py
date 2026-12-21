@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
+from aiohttp import ClientError, ClientSession, ClientTimeout, FormData, WSMsgType, web
 
 from . import __version__, model
 from .ma import MusicAssistant, MusicAssistantError
@@ -34,6 +34,19 @@ ART_ADDRESSES = 400       # how many artwork addresses to remember
 ART_CACHE = 48            # how many pictures to keep in memory
 ART_MAX_BYTES = 1_500_000
 VOICE_NOT_READY = "Voice search isn't set up yet."
+VOICE_NOT_HEARD = "I didn't catch that. Hold the button and try again."
+VOICE_FAILED = "I couldn't work out what was said. Try again in a moment."
+VOICE_MAX_BYTES = 3_000_000   # about a minute of compressed speech
+VOICE_LISTEN_SECONDS = 20     # give up if no recording arrives
+VOICE_RESULTS_SECONDS = 60    # how long results wait for a choice
+DUCK_TO = 0.3                 # music drops to this share of its level
+DUCK_FLOOR = 4
+
+# Words people say to a voice search that are not part of what they want.
+_LEAD_INS = (
+    "can you play", "could you play", "please play", "i want to hear", "i want to listen to",
+    "search for", "look up", "look for", "find me", "find", "play me", "play", "put on", "queue up", "add",
+)
 
 
 def now_ms() -> int:
@@ -42,6 +55,27 @@ def now_ms() -> int:
 
 class CommandError(Exception):
     """Something a screen asked for that cannot be done; the text is shown."""
+
+
+@dataclass
+class SpeechToText:
+    """A server offering the common /v1/audio/transcriptions interface."""
+
+    url: str
+    model: str = "Systran/faster-whisper-small"
+    language: str = ""
+    api_key: str = ""
+
+
+def search_phrase(heard: str) -> str:
+    """What to search for, from what was heard: no lead-in, no full stop."""
+    text = heard.strip().strip("\"'“”").rstrip(".!?,").strip()
+    lowered = text.lower()
+    for lead in _LEAD_INS:
+        if lowered.startswith(lead + " "):
+            text = text[len(lead):].strip()
+            break
+    return text
 
 
 @dataclass(eq=False)
@@ -56,10 +90,15 @@ class Screen:
 
 
 class Hub:
-    def __init__(self, ma_url: str, ma_token: str, ui_dir: Path, hidden: set[str]):
+    def __init__(
+        self, ma_url: str, ma_token: str, ui_dir: Path, hidden: set[str], stt: SpeechToText | None = None
+    ):
         self.ma = MusicAssistant(ma_url, ma_token, self._on_ma_event, self._on_ma_connected)
         self.ui_dir = ui_dir
         self.hidden = hidden
+        self.stt = stt
+        # Speakers lowered for voice search: the level to go back to.
+        self.ducked: dict[str, int] = {}
         self.players: dict[str, dict] = {}
         self.queues: dict[str, dict] = {}
         self.upcoming: dict[str, list[dict]] = {}
@@ -302,6 +341,11 @@ class Hub:
             self._with_art(track)
             for queued in state["queue"]:
                 self._with_art(queued)
+            if screen.zone in self.ducked:
+                # volume is what people set; outputVolume is what is heard.
+                state["ducked"] = True
+                state["outputVolume"] = state["volume"]
+                state["volume"] = self.ducked[screen.zone]
             state["voice"] = self.voice.get(screen.zone, state["voice"])
             state["event"] = self.events.get(screen.zone)
         else:
@@ -404,8 +448,13 @@ class Hub:
     async def cmd_setVolume(self, screen: Screen, volume: float = 0, **_: Any) -> None:
         zone = self._zone(screen)
         player = self.players[zone]
-        before = model.volume(player)
         level = max(0, min(100, int(round(volume))))
+        if zone in self.ducked:
+            # Lowered for voice search: remember the wish, apply it afterwards.
+            self.ducked[zone] = level
+            self.schedule_broadcast()
+            return
+        before = model.volume(player)
         if level == before:
             return
         group = player.get("type") == "group"
@@ -423,7 +472,8 @@ class Hub:
 
     async def cmd_nudgeVolume(self, screen: Screen, delta: float = 0, **_: Any) -> None:
         zone = self._zone(screen)
-        await self.cmd_setVolume(screen, volume=model.volume(self.players[zone]) + delta)
+        current = self.ducked.get(zone, model.volume(self.players[zone]))
+        await self.cmd_setVolume(screen, volume=current + delta)
 
     def _upcoming_item(self, zone: str, index: Any) -> dict:
         items = self.upcoming.get(zone, [])
@@ -477,30 +527,161 @@ class Hub:
         await self.ma.command("player_queues/play_media", queue_id=zone, media=id, option="replace")
         self.emit(zone, "wake", by=screen.name)
 
-    async def cmd_voiceStart(self, screen: Screen, **_: Any) -> None:
-        zone = self._zone(screen)
-        self.voice[zone] = {
-            "phase": "error", "text": VOICE_NOT_READY, "results": [], "owner": screen.id, "by": screen.name,
-        }
+    # ---- voice search -----------------------------------------------------
+
+    async def _set_level(self, zone: str, level: int) -> None:
+        player = self.players.get(zone)
+        if not player:
+            return
+        group = player.get("type") == "group"
+        player["group_volume" if group else "volume_level"] = level
+        try:
+            await self.ma.command(
+                "players/cmd/group_volume" if group else "players/cmd/volume_set", player_id=zone, volume_level=level
+            )
+        except MusicAssistantError as err:
+            log.warning("could not set the volume of %s: %s", zone, err)
+
+    async def _duck(self, zone: str) -> None:
+        """Lower the music so the microphone can hear the person."""
+        if zone in self.ducked:
+            return
+        level = model.volume(self.players.get(zone))
+        lowered = max(DUCK_FLOOR, int(round(level * DUCK_TO)))
+        if lowered >= level:
+            return
+        self.ducked[zone] = level
+        await self._set_level(zone, lowered)
+
+    async def _unduck(self, zone: str) -> None:
+        level = self.ducked.pop(zone, None)
+        if level is not None:
+            await self._set_level(zone, level)
         self.schedule_broadcast()
 
-        async def clear() -> None:
-            await asyncio.sleep(2.5)
-            if (self.voice.get(zone) or {}).get("owner") == screen.id:
-                self.voice.pop(zone, None)
-                self.schedule_broadcast()
+    def _voice_later(self, zone: str, owner: str, phases: tuple[str, ...], seconds: float) -> None:
+        """Close the voice search if it is still stuck in one of these phases."""
 
-        self._spawn(clear())
+        async def expire() -> None:
+            await asyncio.sleep(seconds)
+            voice = self.voice.get(zone) or {}
+            if voice.get("owner") == owner and voice.get("phase") in phases:
+                await self._voice_end(zone)
+
+        self._spawn(expire())
+
+    async def _voice_end(self, zone: str) -> None:
+        self.voice.pop(zone, None)
+        await self._unduck(zone)
+
+    def _voice_fail(self, zone: str, screen: Screen, message: str) -> None:
+        self.voice[zone] = {"phase": "error", "text": message, "results": [], "owner": screen.id, "by": screen.name}
+        self.schedule_broadcast()
+        self._voice_later(zone, screen.id, ("error",), 3.0)
+
+    async def cmd_voiceStart(self, screen: Screen, **_: Any) -> None:
+        zone = self._zone(screen)
+        current = self.voice.get(zone) or {}
+        if current.get("phase") in ("listening", "thinking") and current.get("owner") != screen.id:
+            raise CommandError("Homie is already listening to someone else.")
+        if self.stt is None:
+            self._voice_fail(zone, screen, VOICE_NOT_READY)
+            return
+        self.voice[zone] = {"phase": "listening", "text": "", "results": [], "owner": screen.id, "by": screen.name}
+        await self._duck(zone)
+        self.emit(zone, "voice", by=screen.name)
+        self._voice_later(zone, screen.id, ("listening",), VOICE_LISTEN_SECONDS)
 
     async def cmd_voiceStop(self, screen: Screen, **_: Any) -> None:
-        if screen.zone:
-            self.voice.pop(screen.zone, None)
-            self.schedule_broadcast()
+        """The person has finished talking; the recording is on its way."""
+        zone = screen.zone
+        voice = self.voice.get(zone or "") or {}
+        if not zone or voice.get("owner") != screen.id or voice.get("phase") != "listening":
+            return
+        voice["phase"] = "thinking"
+        await self._unduck(zone)
+        self._voice_later(zone, screen.id, ("thinking",), VOICE_LISTEN_SECONDS)
 
-    cmd_voiceCancel = cmd_voiceStop
+    async def cmd_voiceCancel(self, screen: Screen, **_: Any) -> None:
+        zone = screen.zone
+        if zone and (self.voice.get(zone) or {}).get("owner") == screen.id:
+            await self._voice_end(zone)
 
-    async def cmd_voicePick(self, screen: Screen, **_: Any) -> None:
-        return None
+    async def cmd_voicePick(self, screen: Screen, index: Any = None, **_: Any) -> None:
+        zone = self._zone(screen)
+        voice = self.voice.get(zone) or {}
+        results = voice.get("results") or []
+        if voice.get("owner") != screen.id or not isinstance(index, int) or not 0 <= index < len(results):
+            raise CommandError("That result is no longer on offer.")
+        await self.cmd_enqueue(screen, track=results[index])
+        await self._voice_end(zone)
+
+    async def transcribe(self, audio: bytes, content_type: str) -> str:
+        """Send a recording to the speech-to-text server and return the words."""
+        assert self.stt is not None and self._http is not None
+        extension = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/wav": "wav", "audio/x-wav": "wav",
+                     "audio/mp4": "m4a", "audio/mpeg": "mp3"}.get(content_type.split(";")[0].strip(), "webm")
+        form = FormData()
+        form.add_field("file", audio, filename=f"clip.{extension}", content_type=content_type or "audio/webm")
+        form.add_field("model", self.stt.model)
+        form.add_field("response_format", "json")
+        if self.stt.language:
+            form.add_field("language", self.stt.language)
+        headers = {"Authorization": f"Bearer {self.stt.api_key}"} if self.stt.api_key else {}
+        url = self.stt.url.rstrip("/") + "/v1/audio/transcriptions"
+        async with self._http.post(url, data=form, headers=headers, timeout=ClientTimeout(total=45)) as response:
+            if response.status != 200:
+                raise ClientError(f"speech-to-text answered {response.status}")
+            body = await response.json(content_type=None)
+        return str((body or {}).get("text") or "").strip()
+
+    async def handle_voice(self, request: web.Request) -> web.Response:
+        """A screen uploads what it recorded while the button was held."""
+        screen = next((s for s in self.screens if s.id == request.match_info["screen"]), None)
+        zone = screen.zone if screen else None
+        voice = self.voice.get(zone or "") or {}
+        if not screen or not zone or voice.get("owner") != screen.id or voice.get("phase") not in ("listening", "thinking"):
+            return web.json_response({"ok": False, "error": "Not listening."}, status=409)
+        if self.stt is None:
+            return web.json_response({"ok": False, "error": VOICE_NOT_READY}, status=503)
+        audio = await request.content.read(VOICE_MAX_BYTES + 1)
+        while len(audio) <= VOICE_MAX_BYTES:
+            more = await request.content.read(VOICE_MAX_BYTES + 1 - len(audio))
+            if not more:
+                break
+            audio += more
+        if len(audio) > VOICE_MAX_BYTES:
+            self._voice_fail(zone, screen, VOICE_FAILED)
+            await self._unduck(zone)
+            return web.json_response({"ok": False, "error": "Recording too long."}, status=413)
+
+        voice["phase"] = "thinking"
+        await self._unduck(zone)
+        try:
+            heard = await self.transcribe(audio, request.content_type or "audio/webm")
+        except (ClientError, asyncio.TimeoutError, ValueError) as err:
+            log.warning("speech-to-text failed: %s", err)
+            self._voice_fail(zone, screen, VOICE_FAILED)
+            return web.json_response({"ok": False, "error": VOICE_FAILED}, status=502)
+        phrase = search_phrase(heard)
+        log.info("voice search on %s: %r (%d bytes of audio)", zone, phrase, len(audio))
+        if not phrase:
+            self._voice_fail(zone, screen, VOICE_NOT_HEARD)
+            return web.json_response({"ok": True, "text": "", "results": 0})
+        try:
+            results = await self.cmd_search(screen, text=phrase)
+        except MusicAssistantError as err:
+            log.warning("search failed: %s", err)
+            self._voice_fail(zone, screen, VOICE_FAILED)
+            return web.json_response({"ok": False, "error": VOICE_FAILED}, status=502)
+        if (self.voice.get(zone) or {}).get("owner") != screen.id:
+            return web.json_response({"ok": True, "text": phrase, "results": 0})  # cancelled meanwhile
+        self.voice[zone] = {
+            "phase": "results", "text": phrase, "results": results, "owner": screen.id, "by": screen.name,
+        }
+        self.schedule_broadcast()
+        self._voice_later(zone, screen.id, ("results",), VOICE_RESULTS_SECONDS)
+        return web.json_response({"ok": True, "text": phrase, "results": len(results)})
 
     # ---- web --------------------------------------------------------------
 
@@ -511,6 +692,7 @@ class Hub:
                 "name": "homie-hub",
                 "version": __version__,
                 "musicAssistant": self.ma.connected,
+                "voice": self.stt is not None,
                 "screens": len(self.screens),
                 "serverTime": now_ms(),
             }
@@ -539,6 +721,9 @@ class Hub:
                     await self._run(screen, data)
         finally:
             self.screens.discard(screen)
+            if screen.zone and (self.voice.get(screen.zone) or {}).get("owner") == screen.id:
+                # Never leave the music lowered because a screen went away.
+                await self._voice_end(screen.zone)
             self.schedule_broadcast()
             log.info("screen %s (%s) left", screen.id, screen.label)
         return ws
@@ -587,6 +772,7 @@ class Hub:
         app.router.add_get("/homie/health", self.handle_health)
         app.router.add_get("/homie/ws", self.handle_ws)
         app.router.add_get("/homie/art/{key}", self.handle_art)
+        app.router.add_post("/homie/voice/{screen}", self.handle_voice)
         if self.ui_dir.is_dir():
             async def index(_request: web.Request) -> web.StreamResponse:
                 raise web.HTTPFound("/panel.html")

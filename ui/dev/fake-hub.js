@@ -20,19 +20,33 @@
  *     "radio"), one picture is broken and one is slow
  *   - there are twenty speakers, most of them switched off (tuning in to
  *     one of those is refused, with a reason)
- *   - voice search is not there: voiceStart shows phase 'error' for a
- *     moment, as PROTOCOL.md says the real hub does for now
+ *   - voice search follows PROTOCOL.md ("Voice search"): voiceStart lowers
+ *     the music and says "listening", the screen posts its recording to
+ *     /homie/voice/<screen id>, then come "thinking" and "results". There
+ *     is no speech-to-text here, so what it "hears" is a canned phrase; the
+ *     recording itself is only measured (see /fake/status) and kept in
+ *     memory, never written to disk
  *
  * Switches, changed while it runs by opening an address:
  *   /fake/status                     what is set, and who is connected
  *   /fake/set?messy=0                tidy data, as the mock has it
+ *   /fake/set?voice=stt              the real hub's voice steps (the default)
+ *   /fake/set?voice=off              no speech-to-text: /homie/health says
+ *                                    "voice": false and voiceStart goes
+ *                                    straight to an error
  *   /fake/set?voice=on               the mock's scripted voice search
  *   /fake/set?voice=off&voiceOwner=1 the error names the screen that asked
  *   /fake/set?errorMs=300            how long that error lasts
+ *   /fake/set?sttMs=2500             how long "thinking" takes
+ *   /fake/set?hear=kettle%20on       what the next recording will "say"
+ *                                    (hear=nothing for silence)
+ *   /fake/voice/last                 the last recording, to listen to
  *   /fake/set?picks=0                nothing to pick from when idle
  *   /fake/set?queue=0   (or 1, all)  how much of the queue to send
  *   /fake/set?zones=0   (or 16)      how many extra speakers to list
  *   /fake/set?latency=150            delay every frame, each way
+ *   /fake/set?volLag=300             change the volume this long after the
+ *                                    command, as a slow music system does
  *   /fake/drop                       cut every connection (screens reconnect)
  *   /fake/down?ms=8000               cut them and refuse new ones for a while
  *   /fake/guest?do=add&name=Priya&zone=downstairs
@@ -57,7 +71,11 @@ var PORT = Number(arg('port', 8378));
 var HOST = arg('host', '127.0.0.1');
 var SKEW = Number(arg('skew', 400 * 86400000 + 4321));
 
-var opt = { messy: true, voice: 'off', voiceOwner: false, errorMs: 500, picks: true, queue: 'all', zones: 16, latency: 0 };
+var opt = { messy: true, voice: 'stt', voiceOwner: false, errorMs: 500, picks: true, queue: 'all', zones: 16, latency: 0, volLag: 0, sttMs: 1500, hear: '' };
+var HEARD = ['stairwell disco', 'the cushion kings', 'slow songs for sunday', 'xylophone zebra quartz'];
+var heardAt = 0;
+var lastVoice = null;   // { bytes, type, webm, from, data } of the last recording received
+var stt = {};           // zone id -> { owner, by, phase, text, results, timer }
 var downUntil = 0;
 
 function now() { return Date.now() + SKEW; }
@@ -145,6 +163,11 @@ function dressState(s, conn) {
   o.zones = s.zones.concat(extraZones());
   if (!opt.picks) o.picks = [];
   o.voice = Object.assign({}, s.voice, { results: s.voice.results.map(dressTrack) });
+  var talk = s.zone && stt[s.zone.id];
+  if (talk) {
+    o.voice = { phase: talk.phase, text: talk.text, results: talk.results.map(dressTrack), owner: talk.owner, by: talk.by };
+    if (talk.phase === 'listening') { o.ducked = true; o.outputVolume = Math.round(s.volume * 0.3); }
+  }
   if (conn.voiceError) {
     o.voice = { phase: 'error', text: '', results: [], owner: opt.voiceOwner ? conn.hub.id : null, by: null };
   }
@@ -188,6 +211,84 @@ function onHello(conn, msg) {
   push(conn);
 }
 
+function later(fn) { if (opt.volLag > 0) setTimeout(fn, Number(opt.volLag)); else fn(); }
+
+/* ---- Voice search, the real hub's way --------------------------------------- */
+function zoneOf(conn) { var z = conn.hub && conn.hub.store.get().zone; return z ? z.id : null; }
+function sttSet(zone, patch, ms, then) {
+  var t = stt[zone];
+  if (!t) return;
+  clearTimeout(t.timer);
+  Object.assign(t, patch);
+  if (ms) t.timer = setTimeout(then, ms);
+  pushAll();
+}
+function sttClose(zone) {
+  var t = stt[zone];
+  if (!t) return;
+  clearTimeout(t.timer);
+  delete stt[zone];
+  pushAll();
+}
+function sttError(zone, sentence) {
+  sttSet(zone, { phase: 'error', text: sentence, results: [] }, 4000, function () { sttClose(zone); });
+}
+function sttStart(conn) {
+  var zone = zoneOf(conn);
+  if (!zone) return;
+  if (stt[zone]) clearTimeout(stt[zone].timer);
+  stt[zone] = { owner: conn.hub.id, by: conn.hub.store.get().me.name, phase: 'listening', text: '', results: [], timer: null };
+  // Nobody holds a button for this long: close it if no recording comes.
+  stt[zone].timer = setTimeout(function () { sttError(zone, 'I did not hear anything.'); }, 20000);
+  pushAll();
+}
+function sttMine(conn) { var z = zoneOf(conn); return z && stt[z] && stt[z].owner === conn.hub.id ? z : null; }
+function sttStop(conn) {
+  var zone = sttMine(conn);
+  if (!zone || stt[zone].phase !== 'listening') return;
+  // The recording should follow. If it does not, nothing was heard.
+  sttSet(zone, { phase: 'thinking' }, 5000, function () { sttError(zone, 'I did not hear anything.'); });
+}
+function sttHeard(conn, info) {
+  var zone = sttMine(conn);
+  if (!zone) return false;
+  sttSet(zone, { phase: 'thinking' }, Number(opt.sttMs) || 1, function () {
+    var phrase = opt.hear || HEARD[heardAt++ % HEARD.length];
+    opt.hear = '';
+    if (phrase === 'nothing' || info.bytes < 500) { sttError(zone, 'I did not hear anything.'); return; }
+    conn.hub.search(phrase, function (found) {
+      // Results close by themselves after a minute.
+      sttSet(zone, { phase: 'results', text: phrase, results: found }, 60000, function () { sttClose(zone); });
+    });
+  });
+  return true;
+}
+function sttPick(conn, index) {
+  var zone = sttMine(conn);
+  if (!zone || stt[zone].phase !== 'results') return false;
+  var track = stt[zone].results[index];
+  if (!track) return false;
+  sttClose(zone);
+  conn.hub.enqueue(track);
+  return true;
+}
+function receiveVoice(req, res, id) {
+  var conn = conns.filter(function (c) { return c.hub && c.hub.id === id; })[0];
+  if (!conn || !sttMine(conn)) { json(res, 403, { ok: false, error: 'Only the screen that started a voice search may upload to it.' }); return; }
+  var parts = [], size = 0, tooBig = false;
+  req.on('data', function (d) { size += d.length; if (size > 3 * 1024 * 1024) tooBig = true; else parts.push(d); });
+  req.on('end', function () {
+    if (tooBig) { json(res, 413, { ok: false, error: 'That recording is too long.' }); return; }
+    var data = Buffer.concat(parts);
+    lastVoice = {
+      bytes: data.length, type: req.headers['content-type'] || '', from: id,
+      webm: data.length > 4 && data.readUInt32BE(0) === 0x1A45DFA3,   // the EBML header WebM starts with
+      data: data
+    };
+    json(res, sttHeard(conn, lastVoice) ? 200 : 409, { ok: true });
+  });
+}
+
 function onCmd(conn, msg) {
   var hub = conn.hub, a = msg.args || {};
   var reply = function (ok, value) {
@@ -196,6 +297,15 @@ function onCmd(conn, msg) {
       : { t: 'reply', id: msg.id, ok: false, error: value });
   };
   if (!hub) { reply(false, 'Say hello first.'); return; }
+  if (opt.voice === 'stt') {
+    if (msg.name === 'voiceStart') { sttStart(conn); reply(true); return; }
+    if (msg.name === 'voiceStop') { sttStop(conn); reply(true); return; }
+    if (msg.name === 'voiceCancel') { var mineZone = sttMine(conn); if (mineZone) sttClose(mineZone); reply(true); return; }
+    if (msg.name === 'voicePick') {
+      if (sttPick(conn, Number(a.index))) reply(true); else reply(false, 'That search has closed.');
+      return;
+    }
+  }
   var simple = { tuneOut: 1, play: 1, pause: 1, toggle: 1, stop: 1, next: 1, previous: 1, voiceStop: 1, voiceCancel: 1 };
   if (simple[msg.name]) { hub[msg.name](); reply(true); return; }
   switch (msg.name) {
@@ -204,8 +314,11 @@ function onCmd(conn, msg) {
       if (!hub.store.get().zones.some(function (z) { return z.id === a.zone; })) { reply(false, 'Homie does not know that speaker.'); return; }
       hub.tuneIn(a.zone);
       break;
-    case 'setVolume': hub.setVolume(Number(a.volume)); break;
-    case 'nudgeVolume': hub.nudgeVolume(Number(a.delta) || 0); break;
+    // A real music system answers at once and changes the level a little
+    // later: volLag is that delay, so states carrying older levels arrive
+    // while a knob is still turning.
+    case 'setVolume': later(function () { hub.setVolume(Number(a.volume)); }); break;
+    case 'nudgeVolume': later(function () { hub.nudgeVolume(Number(a.delta) || 0); }); break;
     case 'playQueueItem': hub.playQueueItem(Number(a.index)); break;
     case 'boost': hub.boost(Number(a.index)); break;
     case 'enqueue':
@@ -276,6 +389,8 @@ function accept(req, sock) {
     if (conn.gone) return;
     conn.gone = true;
     clearTimeout(conn.voiceTimer);
+    // A screen that goes away mid-search takes its search with it.
+    if (conn.hub) { var zoneGone = sttMine(conn); if (zoneGone) sttClose(zoneGone); }
     if (conn.unsub) conn.unsub();
     if (conn.hub) conn.hub.disconnect();
     conns.splice(conns.indexOf(conn), 1);
@@ -330,11 +445,23 @@ var server = http.createServer(function (req, res) {
 
   if (p === '/homie/health') {
     if (Date.now() < downUntil) { json(res, 503, { ok: false }); return; }
-    json(res, 200, { ok: true, name: 'homie-hub', fake: true });
+    json(res, 200, { ok: true, name: 'homie-hub', fake: true, voice: opt.voice !== 'off' });
+    return;
+  }
+  if (p.indexOf('/homie/voice/') === 0 && req.method === 'POST') {
+    receiveVoice(req, res, decodeURIComponent(p.slice(13)));
+    return;
+  }
+  if (p === '/fake/voice/last') {
+    if (!lastVoice) { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': lastVoice.type || 'audio/webm', 'Cache-Control': 'no-store' });
+    res.end(lastVoice.data);
     return;
   }
   if (p === '/fake/status') {
-    json(res, 200, { options: opt, skew: SKEW, down: Date.now() < downUntil, screens: conns.map(function (c) {
+    json(res, 200, { options: opt, skew: SKEW, down: Date.now() < downUntil,
+      lastVoice: lastVoice ? { bytes: lastVoice.bytes, type: lastVoice.type, webm: lastVoice.webm, from: lastVoice.from } : null,
+      screens: conns.map(function (c) {
       var s = c.hub ? c.hub.store.get() : null;
       return { id: c.hub ? c.hub.id : null, kind: c.kind, label: c.label, name: s ? s.me.name : null, zone: s && s.zone ? s.zone.id : null };
     }) });
@@ -344,7 +471,7 @@ var server = http.createServer(function (req, res) {
     Object.keys(q).forEach(function (k) {
       if (!(k in opt)) return;
       if (typeof opt[k] === 'boolean') opt[k] = !(q[k] === '0' || q[k] === 'false' || q[k] === 'off');
-      else if (k === 'voice' || (k === 'queue' && q[k] === 'all')) opt[k] = q[k];
+      else if (k === 'voice' || k === 'hear' || (k === 'queue' && q[k] === 'all')) opt[k] = q[k];
       else opt[k] = Number(q[k]) || 0;
     });
     pushAll();

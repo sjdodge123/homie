@@ -69,7 +69,9 @@
  *                  { id, title, note }
  *   voice        press-to-talk search:
  *                  phase    'off' | 'listening' | 'thinking' | 'results' | 'error'
- *                  text     what has been heard so far
+ *                  text     what was heard. From the real hub it is empty
+ *                           until the results arrive, and in phase 'error'
+ *                           it is a sentence saying what went wrong
  *                  results  tracks found (phase 'results')
  *                  owner    id of the screen that started it. Only that screen
  *                           shows the search; the others just see Homie listen.

@@ -7,7 +7,9 @@
  *
  * Same state, same sprites and same companion as the panel. All touch: tune
  * in to a speaker, see what is playing, play, pause, skip, change the
- * volume, boost songs in the queue, and search for a song to add. Whatever
+ * volume, boost songs in the queue, and search for a song to add, by typing
+ * or, where the browser allows a microphone (hub.canVoice), by holding the
+ * microphone button and saying it. Whatever
  * this phone does is stamped with its owner's name (state.me.name), so every
  * other screen on that speaker sees who did it.
  */
@@ -111,6 +113,35 @@
     input.setAttribute('aria-label', 'Search for a song');
     input.autocomplete = 'off';
     field.appendChild(input);
+    // Hold to talk. Hidden where voice search cannot be offered; typing
+    // always works.
+    var mic = button('hf-mic', 'Hold and say what you want to hear');
+    mic.appendChild(S.icon('mic', TEAL, 3));
+    field.appendChild(mic);
+    var micDown = 0;
+    function voiceAbility() { return hub.canVoice ? hub.canVoice() : { ok: true }; }
+    function myVoice(s) { return s.voice.phase !== 'off' && s.voice.owner === hub.id ? s.voice : null; }
+    mic.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      if (mic.setPointerCapture && e.pointerId != null) { try { mic.setPointerCapture(e.pointerId); } catch (x) { /* fine */ } }
+      if (!store.get().zone || store.get().voice.phase === 'listening') return;
+      micDown = Date.now();
+      input.blur();
+      input.value = '';
+      ui.query = '';
+      ui.results = null;
+      hub.voiceStart();
+    });
+    ['pointerup', 'pointercancel'].forEach(function (ev) {
+      mic.addEventListener(ev, function () {
+        if (!micDown) return;
+        var held = Date.now() - micDown;
+        micDown = 0;
+        if (held < 300) { hub.voiceCancel(); homie.say('Hold the microphone down while you talk.', 3500); }
+        else hub.voiceStop();
+      });
+    });
+    mic.addEventListener('contextmenu', function (e) { e.preventDefault(); });
     var results = el('div', 'hf-list');
     addPane.appendChild(field); addPane.appendChild(results);
     body.appendChild(queueList); body.appendChild(addPane);
@@ -143,6 +174,7 @@
     tQueue.addEventListener('click', function () { ui.tab = 'queue'; render(); });
     tAdd.addEventListener('click', function () { ui.tab = 'add'; render(); input.focus(); });
     input.addEventListener('input', function () {
+      if (myVoice(store.get())) hub.voiceCancel();   // typing takes over from a voice search
       ui.query = input.value;
       clearTimeout(searchTimer);
       if (!ui.query.trim()) { ui.results = null; ui.searching = false; render(); return; }
@@ -301,9 +333,44 @@
       }
       if (ui.tab !== 'queue') keys.queue = null;
 
-      if (ui.tab === 'add' && changed('results', ui.searching + '|' + ui.query + '|' + (ui.results ? ui.results.map(function (r) { return r.id; }).join(',') : 'none'))) {
+      // Voice search: offered or not, and what it is doing.
+      var can = voiceAbility();
+      if (changed('can', can.ok)) mic.classList.toggle('is-off', !can.ok);
+      var v = myVoice(s);
+      mic.classList.toggle('is-live', !!v && v.phase === 'listening');
+      if (v && ui.tab === 'add') {
+        if (changed('results', 'voice|' + v.phase + '|' + v.text + '|' + v.results.map(function (r) { return r.id; }).join(','))) {
+          clear(results);
+          if (v.phase === 'results' && input.value !== v.text) input.value = v.text;   // what Homie heard, to check and correct
+          if (v.phase === 'listening') results.appendChild(el('div', 'hf-empty', 'Homie is listening. Keep holding, and let go when you have said it.'));
+          else if (v.phase === 'thinking') results.appendChild(el('div', 'hf-empty', 'Homie is working out what he heard\u2026'));
+          else if (v.phase === 'error') {
+            results.appendChild(el('div', 'hf-empty', v.reason === 'unavailable' ? "Homie can't hear yet. Type what you want instead."
+              : (v.text || "Homie didn't catch that.") + ' Hold the microphone and try again, or type it.'));
+          } else if (!v.results.length) {
+            results.appendChild(el('div', 'hf-empty', 'Nothing matched \u201c' + v.text + '\u201d. If that is not what you said, hold the microphone and say it again, or type it.'));
+          } else {
+            v.results.forEach(function (t, i) {
+              var b = button('hf-pill is-solid', 'Add ' + t.title);
+              b.textContent = 'Add';
+              b.addEventListener('click', function () {
+                var item = hub.voicePick(i);
+                if (!item) return;
+                ui.tab = 'queue';
+                ui.newQid = item.qid;
+                ui.awaitAdd = !item.qid;
+                input.value = '';
+                render();
+              });
+              results.appendChild(row(t, dots([t.artist, t.album]), b));
+            });
+          }
+        }
+      } else if (ui.tab === 'add' && changed('results', ui.searching + '|' + ui.query + '|' + (ui.results ? ui.results.map(function (r) { return r.id; }).join(',') : 'none'))) {
         clear(results);
-        if (!ui.query.trim()) results.appendChild(el('div', 'hf-empty', 'Type what you want to hear. Try \u201cdisco\u201d or \u201cslow\u201d.'));
+        if (!ui.query.trim()) results.appendChild(el('div', 'hf-empty', can.ok
+          ? 'Type what you want to hear, or hold the microphone and say it. Try \u201cdisco\u201d or \u201cslow\u201d.'
+          : 'Type what you want to hear. Try \u201cdisco\u201d or \u201cslow\u201d.' + (can.short ? ' Talking to Homie is off here: ' + can.short + '.' : '')));
         else if (ui.searching && !ui.results) results.appendChild(el('div', 'hf-empty', 'Homie is looking\u2026'));
         else if (ui.results && !ui.results.length) results.appendChild(el('div', 'hf-empty', "Homie couldn't find that. Try other words."));
         else if (ui.results) {

@@ -37,6 +37,12 @@ services:
       - HOMIE_PORT=8380
       # Speakers not to offer, by name, separated by commas.
       - HOMIE_HIDE=${HOMIE_HIDE:-}
+      # Voice search: a speech-to-text server with the common
+      # /v1/audio/transcriptions interface, such as the one below. Leave
+      # empty and voice search politely says it is not set up.
+      - STT_URL=${STT_URL:-}
+      - STT_MODEL=${STT_MODEL:-Systran/faster-whisper-small}
+      - STT_LANGUAGE=${STT_LANGUAGE:-}
 
   # Optional: only needed for the YouTube Music source. Google requires a
   # "proof of origin" token before anything plays, and this generates them.
@@ -49,6 +55,28 @@ services:
     ports:
       # Reachable from this server only.
       - "127.0.0.1:4416:4416"
+
+  # Optional: local speech-to-text for voice search (Whisper). Needs a
+  # processor with AVX; many small NAS boxes lack it, in which case run this
+  # one service on another machine and point STT_URL at it. After the first
+  # start, fetch a model once:
+  #   curl -X POST http://localhost:8000/v1/models/Systran/faster-whisper-small
+  speech:
+    image: ghcr.io/speaches-ai/speaches:latest-cpu
+    container_name: homie-speech
+    restart: unless-stopped
+    profiles: ["voice"]
+    ports:
+      - "8000:8000"
+    volumes:
+      - hf-hub-cache:/home/ubuntu/.cache/huggingface/hub
+    environment:
+      - WHISPER__COMPUTE_TYPE=int8
+      - STT_MODEL_TTL=-1
+      - ENABLE_UI=false
+
+volumes:
+  hf-hub-cache:
 
 # If port 8095 is already taken on your server, Music Assistant stops at
 # startup with "address already in use" and has no setting you can reach to

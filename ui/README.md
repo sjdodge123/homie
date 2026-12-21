@@ -43,14 +43,36 @@ for development.
 
 | Hardware | What the device sends | Desktop stand-in | What it does |
 | --- | --- | --- | --- |
-| Knob turn | `wheel`, `deltaX` +120 a click clockwise, -120 anticlockwise, `deltaY` 0 | Mouse wheel over the panel, or left and right arrows | Volume on now playing. Moves the highlight on lists. |
-| Knob press | `Enter` | Enter | Play or pause on now playing. Chooses on lists. |
-| Preset 1 to 4 | `keydown` and `keyup`, key `1` to `4` (code `Digit1` to `Digit4`) | `1` to `4` | Now playing, up next, skip, search. Hold 4 to talk and let go, or tap to start and tap to finish. |
-| Back | `Escape` | Escape, Backspace | Leaves search or a list. From now playing, goes out to the list of speakers. |
+| Knob turn | `wheel`, `deltaX` +120 a click clockwise, -120 anticlockwise, `deltaY` 0 | Mouse wheel over the panel, or left and right arrows | Volume, on every screen the panel reaches by itself. Moves the highlight only after somebody has gone into a list (see below). |
+| Knob press | `Enter` | Enter | Play or pause. On the idle screen, starts choosing. Inside a list, chooses. |
+| Preset 1 to 4 | `keydown` and `keyup`, key `1` to `4` (code `Digit1` to `Digit4`) | `1` to `4` | Now playing, up next (and into its list), skip, search. Search is hold-to-talk: hold 4 down, say it, let go. |
+| Back | `Escape` | Escape, Backspace | Leaves search or a list, giving the knob back to the volume. From now playing, goes out to the list of speakers. |
 | Fifth button | `M` | `M` | The list of speakers, and back out of it. |
 
 Clockwise is `deltaX` +120 and anticlockwise is -120, confirmed on the
 device, so turning the knob clockwise raises the volume.
+
+### The knob is the volume unless you go into a list
+
+The panel flips between now playing and up next by itself, so what the knob
+does must not depend on which of them happens to be showing. The rule:
+
+- **By default the knob is the volume** on now playing, on up next and on the
+  idle screen, and pressing it plays or pauses. Up next shows no highlight
+  while this is so.
+- **It scrolls a list only after somebody goes into one on purpose:** preset 2
+  for up next, tapping a row, pressing the knob on the idle screen, opening
+  the speakers, or getting search results. The hint line at the bottom then
+  turns into a lit strip ("Knob scrolls the list"), the list shows its
+  highlight and the volume readout dims.
+- **It goes back to the volume** on back, on choosing something, or after 10
+  seconds with no input (`listMs` in `js/panel.js`). The speakers list and
+  search results close after 20 seconds with no input.
+- **The first click is always seen.** A turn in volume mode turns the whole
+  bottom bar into a large volume readout for a second and a half, whatever
+  screen is up.
+- The tune-in screen of a panel with no speaker chosen yet is always a list,
+  because there the knob has nothing else to do.
 
 One thing is not settled yet: back (`Escape`) and the fifth button (`M`) are
 confirmed at the kernel but not yet confirmed to reach the page. Nothing
@@ -111,6 +133,14 @@ goes over the wire is in that one file:
   reconnecting it says hello again with the speaker the screen was tuned in
   to. A connection that goes quiet (no pong in 10 seconds) is treated as
   dropped.
+- **Volume that follows the knob.** `setVolume` and `nudgeVolume` put the new
+  level in the store at once and send it to the hub as an absolute number
+  (`setVolume`), the first click immediately and then at most one command
+  every 60 milliseconds carrying the latest level. While the knob is moving,
+  states from the hub still carry older levels, so the screen's own level
+  outranks the hub's until the hub has answered the last command and reports
+  that level, or until the knob has been still for a second and a half. The
+  readout never steps backwards during a spin.
 - **Messy data.** Whatever the hub sends is tidied into the shape in
   `js/state.js`: missing artists, albums, genres and tempo become empty or
   null, a song with no length gets `duration: 0`, queue rows get distinct ids.
@@ -119,12 +149,98 @@ goes over the wire is in that one file:
 - **Answers that come later.** `enqueue` and `voicePick` cannot return the new
   queue row as the mock does. They return `{ qid: null }` and the views point
   the row out when its `added` event arrives.
-- **Voice search that is not there yet.** Until the hub can listen it answers
-  `voiceStart` with `voice.phase` `error` for a moment. An error that did not
-  follow listening is marked `voice.reason = 'unavailable'`, pinned to the
-  screen that asked and kept up for a few seconds, so the panel says "Voice
-  search is not set up yet" and Homie says he cannot hear yet, instead of
-  "nothing heard". If the hub sends `voice.reason` itself, that is used.
+- **Voice search with no speech-to-text behind it.** A hub that cannot listen
+  answers `voiceStart` with `voice.phase` `error` straight away. An error that
+  did not follow listening is marked `voice.reason = 'unavailable'`, pinned to
+  the screen that asked and kept up for a few seconds, so the panel says
+  "Voice search is not set up yet" instead of "nothing heard". If the hub
+  sends `voice.reason` itself, that is used. Normally it does not come to
+  this: `/homie/health` says `"voice": false` and the button is greyed.
+
+### Voice search
+
+Press-to-talk, following "Voice search" in `hub/PROTOCOL.md`. The views only
+call `hub.voiceStart()`, `hub.voiceStop()`, `hub.voiceCancel()` and
+`hub.voicePick(index)`, as they do with the mock; the recording is the hub
+client's business.
+
+1. **Button down.** `voiceStart` goes to the hub and, at the same moment, the
+   microphone is asked for (`js/recorder.js`), so it is open by the time the
+   hub has lowered the music.
+2. **The state says `listening`.** Recording starts: Opus in WebM at about
+   24 kbit/s, mono, with automatic gain, noise suppression and echo
+   cancellation asked for, because a panel's microphones are quiet and its
+   link can be Bluetooth. Fifteen seconds came to 45 KB in testing.
+3. **Button up.** `voiceStop`, then the recording is posted to
+   `/homie/voice/<screen id>` and the microphone is released. A recording
+   stops by itself after 15 seconds.
+4. **`thinking`, then `results`.** The panel shows "Homie heard" and the words,
+   so a mishearing is obvious; the knob scrolls the results, pressing adds
+   one, back cancels. With no match it says what it searched for and how to
+   try again. In `error` it shows the hub's sentence.
+
+A press shorter than 300 milliseconds is taken as a slip: it cancels and Homie
+says to hold the button down. Letting go before the microphone or the hub was
+ready also cancels, with "Homie wasn't ready to listen".
+
+Voice is not offered when `/homie/health` says `"voice": false`, or when the
+browser has no microphone to give (`navigator.mediaDevices` is missing on a
+page it does not consider secure, such as a phone on plain http).
+`hub.canVoice()` answers `{ ok: false, reason, short }`; the panel greys the
+search tab and shows the short reason on it, and the phone hides its
+microphone button and keeps typed search. The phone's microphone button,
+beside the search box, works the same way as the panel's button.
+
+### The screensaver
+
+After a spell with no touch, knob or button, the panel and the board hand the
+whole screen to Homie (`js/screensaver.js`): big, in the middle, dancing to
+whatever is playing or pottering when it is quiet, with the song title small
+underneath. He drifts a couple of pixels a second and turns round at the
+edges, so nothing sits in one place for hours.
+
+- **The setting** is `saverMs` on `mountPanel` and `mountBoard`, two minutes by
+  default, 0 for never. On a page it is `?saver=300` (seconds).
+- **Waking.** Any touch, knob turn or button wakes the normal screen at once,
+  and that input does nothing else: the rest of the same spin of the knob,
+  the release of the same button and the lift of the same finger are
+  swallowed too.
+- **The board** is not touched by anybody, so a new song or something a guest
+  does wakes it; it goes back to Homie after the same spell.
+- **Reactions** still play: when a guest adds a song the big Homie cheers and
+  the line under him says who did what.
+- **The firmware's hook:** `Homie.onScreensaver(function (active) { ... })` is
+  called with `true` when a screen hands over to Homie and `false` when it
+  wakes, to dim a backlight for example. `Homie.screensaverActive()` answers at
+  any time, `<html>` carries `data-homie-saver="on"` while it is up, and a
+  `homie:screensaver` event is dispatched on `window`.
+
+The screensaver does not choose animations. Time is cut into turns (16 beats
+while music plays, 12 seconds when it is quiet) and at each turn it asks an
+**animation provider**:
+
+```js
+Homie.setAnimationProvider({
+  next: function (request) {
+    // request: { mood, tempo, genres, index, seed, previous, reduced }
+    //   mood    'dance' | 'idle' | 'sleep' | 'listen' | 'think'
+    //   tempo   beats a minute, or null
+    //   index   which turn this is, counted from the start of the song
+    //   seed    the same number on every screen playing this song
+    return { anim: 'danceRock', flip: false };
+  }
+});
+```
+
+`anim` is the name of an animation `js/sprites.js` knows (add more with
+`Homie.sprites.register(name, animation)`), or an animation object in the
+sprite format below. A provider that answers from `index` and `seed` alone,
+with no randomness, gives every screen on one speaker the same move at the
+same moment. The default provider uses the dances already here: three turns
+of the song's own style, then one borrowed from another. A larger library of
+moves only has to supply that one function; nothing in the screensaver needs
+to change. A provider that throws or names an unknown animation falls back to
+the plain dance.
 
 ### Live radio
 
@@ -166,10 +282,21 @@ Then open `http://127.0.0.1:8378/panel.html` (or `phone.html?name=Sam`, or
 `board.html`). It is awkward on purpose: its clock is about 400 days out,
 titles are long, genres and tempo are mostly missing, one song is live radio
 with no length, one picture is broken and one is slow, there are nineteen speakers on a panel
-(twenty on a phone) and most refuse to be tuned in to, and voice search is
-"not there yet". The switches at the top of the file change that while it
-runs, for example `/fake/drop` to cut every connection, `/fake/set?picks=0`,
-`/fake/set?queue=1` or `/fake/guest?do=add&name=Priya`.
+(twenty on a phone) and most refuse to be tuned in to. Voice search follows
+the protocol's steps and takes the recording, but there is no speech-to-text
+in it: what it "hears" is a canned phrase (`/fake/set?hear=kettle%20on` chooses
+the next one, `hear=nothing` is silence). The recording is only measured, in
+`/fake/status`, and kept in memory at `/fake/voice/last`; it is never written
+to disk. The switches at the top of the file change all of this while it
+runs, for example `/fake/drop` to cut every connection, `/fake/set?voice=off`,
+`/fake/set?picks=0`, `/fake/set?queue=1` or `/fake/guest?do=add&name=Priya`.
+
+The built-in browser of some tools blocks the microphone. To try recording
+without one, start Chrome with a pretend microphone:
+
+```bash
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --use-fake-device-for-media-stream --use-fake-ui-for-media-stream http://127.0.0.1:8378/panel.html
+```
 
 ### Speakers and tuning in
 
