@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Homie panel prototype</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="css/homie.css">
+<link rel="stylesheet" href="css/harness.css">
+</head>
+<body class="hx">
+
+<header class="hx-header">
+  <h1>Homie panel prototype</h1>
+  <p>The framed screens are the real thing. Everything outside them is a demo harness for poking at them.</p>
+  <nav>
+    <a href="characters.html">Character takes</a>
+    <a href="panel.html">Bare panel (what the device loads)</a>
+    <a href="phone.html">Bare phone layout</a>
+    <a href="board.html">Bare board (full window)</a>
+  </nav>
+</header>
+
+<div class="hx-views" aria-label="What to show beside panel A">
+  <span>Beside panel A, show</span>
+  <button type="button" class="is-on" data-side="phone">A guest's phone</button>
+  <button type="button" data-side="panel">A second panel</button>
+  <button type="button" data-side="tv">Board on a TV, 1280 by 720</button>
+  <button type="button" data-side="hub">Board on a smart display, 1024 by 600</button>
+  <button type="button" data-side="none">Nothing</button>
+</div>
+
+<main class="hx-stage">
+  <div class="hx-devices">
+    <figure class="hx-device">
+      <figcaption><b>Panel A</b>, 800 by 480 <span id="cap-a"></span></figcaption>
+      <div class="hx-frame"><div id="panel"></div></div>
+    </figure>
+    <figure class="hx-device" id="dev-side">
+      <figcaption><b id="side-name"></b> <label>tuned in to <select id="side-zone"></select></label></figcaption>
+      <div class="hx-frame" id="side-phone"><div id="phone" style="width:390px;height:760px"></div></div>
+      <div class="hx-frame" id="side-panel" hidden><div id="panel-b"></div></div>
+      <div class="hx-frame" id="side-tv" hidden><div class="hx-scaler"><div id="board-tv" style="width:1280px;height:720px"></div></div></div>
+      <div class="hx-frame" id="side-hub" hidden><div class="hx-scaler"><div id="board-hub" style="width:1024px;height:600px"></div></div></div>
+    </figure>
+  </div>
+  <p class="hx-status" id="status"></p>
+  <p class="hx-keys">
+    Both screens are tuned in to the same speaker, so one event moves both Homies together. Tune the second one elsewhere to see it stop reacting.<br>
+    Stand-ins for panel A's hardware: <kbd>wheel</kbd> over the panel or <kbd>&larr;</kbd> <kbd>&rarr;</kbd> turn the knob,
+    <kbd>Enter</kbd> presses it, <kbd>Esc</kbd> is back, <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd> are the preset buttons. Hold <kbd>4</kbd> to talk, or tap it.
+  </p>
+</main>
+
+<section class="hx-controls" aria-label="Demo controls">
+
+  <fieldset>
+    <legend>Screens</legend>
+    <button type="button" data-act="screen-zones">Tune in</button>
+    <button type="button" data-act="screen-now">Now playing</button>
+    <button type="button" data-act="screen-queue">Up next</button>
+    <button type="button" data-act="voice-run">Voice search</button>
+    <button type="button" data-act="stop">Idle (nothing playing)</button>
+    <div class="hx-row">
+      <button type="button" data-act="cycle-on">Start auto-cycle</button>
+      <button type="button" data-act="cycle-off">Stop auto-cycle</button>
+      <label>flip every
+        <select id="cycle-ms"><option value="4000">4 s</option><option value="8000" selected>8 s</option><option value="15000">15 s</option></select>
+      </label>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Playback on panel A's speaker</legend>
+    <button type="button" data-act="play">Play</button>
+    <button type="button" data-act="pause">Pause</button>
+    <button type="button" data-act="stop">Stop</button>
+    <button type="button" data-act="prev">Previous</button>
+    <button type="button" data-act="next">Skip</button>
+    <div class="hx-row">
+      <label>Tempo <input id="tempo" type="range" min="60" max="180" step="2" value="104"> <output id="tempo-out"></output></label>
+      <button type="button" data-act="tempo-song">Follow the song</button>
+    </div>
+    <div class="hx-row">
+      <label>Genre <select id="genre">
+        <option value="">The song's own</option>
+        <option value="[]">Unknown (none given)</option>
+        <option value="pop">pop</option>
+        <option value="indie rock">indie rock</option>
+        <option value="thrash metal">thrash metal</option>
+        <option value="Hip-Hop/Rap">Hip-Hop/Rap</option>
+        <option value="trap">trap</option>
+        <option value="deep house">deep house</option>
+        <option value="bebop">bebop</option>
+        <option value="blues">blues</option>
+        <option value="baroque">baroque</option>
+        <option value="bluegrass">bluegrass</option>
+        <option value="lo-fi beats">lo-fi beats</option>
+        <option value="kids sing-along">kids sing-along</option>
+        <option value="Christmas">Christmas</option>
+        <option value="post-ironic vaporwave polka">post-ironic vaporwave polka (odd free text)</option>
+      </select></label>
+      <output id="genre-out"></output>
+    </div>
+    <div class="hx-row">
+      <label>Volume <input id="volume" type="range" min="0" max="100" step="1" value="45"> <output id="volume-out"></output></label>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Homie's mood <small>(hold one, whatever is playing)</small></legend>
+    <button type="button" data-mood="" class="is-on">Follow the music</button>
+    <button type="button" data-mood="dance">Dancing</button>
+    <button type="button" data-mood="idle">Paused</button>
+    <button type="button" data-mood="sleep">Asleep</button>
+    <button type="button" data-mood="listen">Listening</button>
+    <button type="button" data-mood="think">Searching</button>
+  </fieldset>
+
+  <fieldset>
+    <legend>A guest does something <small>(each has its own animation)</small></legend>
+    <div class="hx-row"><label>Guest <select id="guest"></select></label></div>
+    <button type="button" data-act="g-tune">Tunes in</button>
+    <button type="button" data-act="g-add">Adds a song</button>
+    <button type="button" data-act="g-boost">Boosts a song</button>
+    <button type="button" data-act="g-skip">Skips</button>
+    <button type="button" data-act="g-back">Skips back</button>
+    <button type="button" data-act="g-up">Volume up</button>
+    <button type="button" data-act="g-down">Volume down</button>
+    <button type="button" data-act="g-loud">Too loud</button>
+    <button type="button" data-act="g-voice">Starts a voice search</button>
+    <div class="hx-row">
+      <button type="button" data-act="knob-left">Knob left (panel A only)</button>
+      <button type="button" data-act="knob-right">Knob right (panel A only)</button>
+      <button type="button" data-act="wake">Wake from a nap</button>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Voice search on panel A</legend>
+    <button type="button" data-act="voice-run">Run the whole flow</button>
+    <button type="button" data-act="voice-nothing">Flow where nothing is heard</button>
+    <button type="button" data-act="voice-pick">Add the highlighted result</button>
+    <button type="button" data-act="voice-cancel">Cancel</button>
+  </fieldset>
+
+  <fieldset>
+    <legend>Panel A hardware</legend>
+    <button type="button" data-act="hw-left">Knob &#9664;</button>
+    <button type="button" data-act="hw-press">Knob press</button>
+    <button type="button" data-act="hw-right">Knob &#9654;</button>
+    <button type="button" data-act="hw-back">Back</button>
+    <div class="hx-row">
+      <button type="button" data-act="hw-1">Preset 1</button>
+      <button type="button" data-act="hw-2">Preset 2</button>
+      <button type="button" data-act="hw-3">Preset 3</button>
+      <button type="button" id="hw-4">Preset 4 (hold)</button>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Options</legend>
+    <label>Character <select id="character"></select></label>
+    <label><input id="reduced" type="checkbox"> Reduced motion</label>
+    <p class="hx-note">Reduced motion also follows the system setting. Each mood then holds one still pose instead of animating.</p>
+  </fieldset>
+
+  <fieldset class="hx-wide">
+    <legend>Panel A's state object, live</legend>
+    <pre id="state"></pre>
+  </fieldset>
+</section>
+
+<script src="js/sprites.js"></script>
+<script src="js/characters.js"></script>
+<script src="js/state.js"></script>
+<script src="js/art.js"></script>
+<script src="js/input.js"></script>
+<script src="js/mock-hub.js"></script>
+<script src="js/dance-styles.js"></script>
+<script src="js/homie.js"></script>
+<script src="js/panel.js"></script>
+<script src="js/board.js"></script>
+<script src="js/phone.js"></script>
+<script src="js/harness.js"></script>
+</body>
+</html>

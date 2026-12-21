@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Homie</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="css/homie.css">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; }
+  /* Fills a phone. On anything wider it stays phone-shaped in the middle. */
+  #phone { width: 100%; max-width: 430px; height: 100%; margin: 0 auto; }
+</style>
+</head>
+<body>
+<!-- The bare phone layout: the page a guest's phone would open. It starts on
+     the tune-in sheet. phone.html?name=Sam sets whose phone it is. -->
+<div id="phone"></div>
+
+<script src="js/sprites.js"></script>
+<script src="js/characters.js"></script>
+<script src="js/state.js"></script>
+<script src="js/art.js"></script>
+<script src="js/mock-hub.js"></script>
+<script src="js/dance-styles.js"></script>
+<script src="js/homie.js"></script>
+<script src="js/phone.js"></script>
+<script>
+  // Swap createMockHouse for the real hub adapter when there is one.
+  var named = /[?&]name=([^&]+)/.exec(location.search);
+  var hub = Homie.createMockHouse().connect({
+    label: 'Phone',
+    guest: named ? decodeURIComponent(named[1]).slice(0, 20) : 'Guest',
+    phone: true
+  });
+  Homie.sprites.motion.apply();
+  Homie.mountPhone(document.getElementById('phone'), hub);
+</script>
+</body>
+</html>

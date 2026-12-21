@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Homie board</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="css/homie.css">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #board { width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<!-- The big-screen board, filling the window: the page a TV or smart display
+     would show. It runs its own mock house, so it is not in step with a panel
+     open in another tab; the demo in index.html shows screens sharing one. -->
+<div id="board"></div>
+
+<script src="js/sprites.js"></script>
+<script src="js/characters.js"></script>
+<script src="js/state.js"></script>
+<script src="js/art.js"></script>
+<script src="js/mock-hub.js"></script>
+<script src="js/dance-styles.js"></script>
+<script src="js/homie.js"></script>
+<script src="js/board.js"></script>
+<script>
+  // Swap createMockHouse for the real hub adapter when there is one.
+  // A board has no controls, so the speaker comes from the address:
+  // board.html?zone=kitchen. Without one it shows the first speaker.
+  var house = Homie.createMockHouse();
+  var asked = /[?&]zone=([\w-]+)/.exec(location.search);
+  var hub = house.connect({ label: 'Board', zone: house.zones[0].id });
+  if (asked) hub.tuneIn(asked[1], { quiet: true });
+  Homie.sprites.motion.apply();
+  Homie.mountBoard(document.getElementById('board'), hub);
+</script>
+</body>
+</html>

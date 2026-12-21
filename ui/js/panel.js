@@ -1,0 +1,756 @@
+/*
+ * The 800x480 panel: what a Car Thing shows.
+ *
+ *   var panel = H.mountPanel(element, hub, { companion: homie });
+ *
+ * Screens: tune in (pick a speaker), now playing, up next, voice search,
+ * idle (nothing playing). Which screen is up is local to this panel, not
+ * part of the hub state:
+ *   - tune in shows until a speaker is chosen, and again on back from now
+ *     playing
+ *   - voice search takes over while this panel is the one searching
+ *   - the idle screen takes over whenever state.playback is 'stopped'
+ *   - otherwise it is now playing or up next, and the panel flips between
+ *     the two by itself until somebody touches something.
+ *
+ * Hardware, as this panel uses it (the key codes live in input.js):
+ *   knob turn    volume on now playing; moves the highlight on lists
+ *   knob press   play or pause on now playing; chooses on lists
+ *   back         leaves search or the list; from now playing, goes out to
+ *                the list of speakers
+ *   fifth button the list of speakers, and back out of it again
+ *   preset 1     now playing        preset 3   skip
+ *   preset 2     up next            preset 4   search: hold to talk, or tap
+ *                                              to start and tap to finish
+ * The DOM is built once and then patched; nothing re-renders unless the
+ * part of the state it shows has changed.
+ */
+(function (H) {
+  'use strict';
+
+  var TEAL = '#45e6c8', INK = '#f5f2ff', DARK = '#10231f', GOLD = '#ffd76a', MUTED = '#b3acd0';
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function setText(node, text) { if (node.textContent !== text) node.textContent = text; }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+
+  H.mountPanel = function (root, hub, opts) {
+    opts = Object.assign({ cycleMs: 8000, resumeMs: 30000, input: true }, opts || {});
+    var S = H.sprites;
+    var store = hub.store;
+    var homie = opts.companion || H.createCompanion(hub);
+
+    var ui = {
+      screen: 'now',     // 'now' | 'queue' | 'zones' (voice and idle are decided by state)
+      cycling: true,
+      cursor: 0,         // highlighted row in up next
+      resultCursor: 0,   // highlighted search result
+      pickCursor: 0,     // highlighted tile on the idle screen
+      zoneCursor: 0,     // highlighted speaker on the tune-in screen
+      newQid: null,      // a just-added queue row to point out
+      holdStart: 0       // when preset 4 went down
+    };
+    var uiListeners = [];
+    var keys = {};       // last rendered value per region
+    var cycleTimer = null, resumeTimer = null, hotTimer = null, newTimer = null, howTimer = null, meterTimer = null;
+
+    /* ---------------------------------------------------------------- */
+    /* Build                                                             */
+    /* ---------------------------------------------------------------- */
+    root.classList.add('hp');
+    clear(root);
+
+    // Top bar
+    var top = el('div', 'hp-top');
+    var TABS = [
+      { n: 1, label: 'Now playing', icon: 'note' },
+      { n: 2, label: 'Up next', icon: 'list' },
+      { n: 3, label: 'Skip', icon: 'next' },
+      { n: 4, label: 'Search', icon: 'mic', small: 'hold and talk' }
+    ];
+    var tabs = TABS.map(function (t) {
+      var b = el('button', 'hp-tab');
+      b.type = 'button';
+      b.appendChild(el('span', 'hp-key', String(t.n)));
+      b.appendChild(S.icon(t.icon, INK, 2));
+      var label = el('span', null, t.label);
+      if (t.small) label.appendChild(el('small', null, t.small));
+      b.appendChild(label);
+      b.addEventListener('pointerdown', function (e) {
+        if (b.setPointerCapture && e.pointerId != null) { try { b.setPointerCapture(e.pointerId); } catch (x) { /* fine */ } }
+        onInput({ type: 'preset', n: t.n, phase: 'down' });
+      });
+      var up = function () { onInput({ type: 'preset', n: t.n, phase: 'up' }); };
+      b.addEventListener('pointerup', up);
+      b.addEventListener('pointercancel', up);
+      top.appendChild(b);
+      return b;
+    });
+    var cycleBar = el('i', 'hp-cycle');
+    top.appendChild(cycleBar);
+    root.appendChild(top);
+
+    var main = el('div', 'hp-main');
+    root.appendChild(main);
+
+    // --- Now playing
+    var now = el('section', 'hp-screen hp-now');
+    var nowTop = el('div', 'hp-now-top');
+    var artBox = el('div', 'hp-art');
+    var info = el('div', 'hp-now-info');
+    var chips = el('div');
+    chips.className = 'hp-chips';
+    var chipZone = el('button', 'hp-chip is-teal hp-chip-zone');
+    chipZone.type = 'button';
+    chipZone.appendChild(S.icon('speaker', TEAL, 2));
+    var chipZoneName = el('span');
+    chipZone.appendChild(chipZoneName);
+    var chipSource = el('span', 'hp-chip');
+    var chipState = el('span', 'hp-chip is-gold', 'Paused');
+    chips.appendChild(chipZone);
+    chips.appendChild(chipSource);
+    chips.appendChild(chipState);
+    chipZone.addEventListener('click', function () { touched(); openZones(); render(); });
+    var title = el('div', 'hp-title');
+    var artist = el('div', 'hp-artist');
+    var album = el('div', 'hp-album');
+    info.appendChild(chips); info.appendChild(title); info.appendChild(artist); info.appendChild(album);
+    nowTop.appendChild(artBox); nowTop.appendChild(info);
+    var progress = el('div', 'hp-progress');
+    var bar = el('div', 'hp-bar');
+    var barFill = el('i');
+    bar.appendChild(barFill);
+    var times = el('div', 'hp-times');
+    var tElapsed = el('span'), tLeft = el('span');
+    times.appendChild(tElapsed); times.appendChild(tLeft);
+    progress.appendChild(bar); progress.appendChild(times);
+    var transport = el('div', 'hp-transport');
+    var bPrev = el('button', 'hp-btn'); bPrev.type = 'button'; bPrev.setAttribute('aria-label', 'Previous song');
+    bPrev.appendChild(S.icon('prev', INK, 3));
+    var bPlay = el('button', 'hp-btn is-main'); bPlay.type = 'button';
+    var bNext = el('button', 'hp-btn'); bNext.type = 'button'; bNext.setAttribute('aria-label', 'Skip to the next song');
+    bNext.appendChild(S.icon('next', INK, 3));
+    var peek = el('button', 'hp-upnext-peek'); peek.type = 'button';
+    var peekLabel = el('span', null, 'Up next');
+    var peekTitle = el('b');
+    peek.appendChild(peekLabel); peek.appendChild(peekTitle);
+    transport.appendChild(bPrev); transport.appendChild(bPlay); transport.appendChild(bNext); transport.appendChild(peek);
+    now.appendChild(nowTop); now.appendChild(progress); now.appendChild(transport);
+    main.appendChild(now);
+
+    bPrev.addEventListener('click', function () { touched(); hub.previous(); });
+    bNext.addEventListener('click', function () { touched(); hub.next(); });
+    bPlay.addEventListener('click', function () { touched(); hub.toggle(); });
+    peek.addEventListener('click', function () { touched(); ui.screen = 'queue'; render(); });
+
+    // --- Up next
+    var queue = el('section', 'hp-screen hp-queue');
+    var qHead = el('div', 'hp-head');
+    var qTitle = el('h2', null, 'Up next');
+    var qMeta = el('span');
+    qHead.appendChild(qTitle); qHead.appendChild(qMeta);
+    var qList = el('div', 'hp-list');
+    queue.appendChild(qHead); queue.appendChild(qList);
+    main.appendChild(queue);
+
+    // --- Voice search
+    var voice = el('section', 'hp-screen hp-voice');
+    var search = el('div', 'hp-search');
+    search.appendChild(S.icon('mic', TEAL, 3));
+    var searchText = el('div', 'hp-search-text');
+    search.appendChild(searchText);
+    var voiceBody = el('div', 'hp-voice-body');
+    voice.appendChild(search); voice.appendChild(voiceBody);
+    main.appendChild(voice);
+
+    // --- Idle
+    var idle = el('section', 'hp-screen hp-idle');
+    var iHead = el('div', 'hp-head');
+    iHead.appendChild(el('h2', null, 'Pick something to start'));
+    var picksBox = el('div', 'hp-picks');
+    var howto = el('div', 'hp-howto');
+    var HOW = [
+      { icon: 'knob', text: 'Turn the knob to choose, press it to play.' },
+      { icon: 'mic', text: 'Hold button 4 and say a song or an artist.' },
+      { icon: 'phone', text: 'Anyone can add songs from their phone.' }
+    ];
+    var hows = HOW.map(function (h) {
+      var d = el('div', 'hp-how');
+      d.appendChild(S.icon(h.icon, GOLD, 2));
+      d.appendChild(el('div', null, h.text));
+      howto.appendChild(d);
+      return d;
+    });
+    idle.appendChild(iHead); idle.appendChild(picksBox); idle.appendChild(howto);
+    main.appendChild(idle);
+
+    // --- Tune in: choose a speaker
+    var zonesScr = el('section', 'hp-screen hp-zones');
+    var zHead = el('div', 'hp-head');
+    zHead.appendChild(el('h2', null, 'Tune in to a speaker'));
+    var zMeta = el('span');
+    zHead.appendChild(zMeta);
+    var zList = el('div', 'hp-list');
+    zonesScr.appendChild(zHead); zonesScr.appendChild(zList);
+    main.appendChild(zonesScr);
+
+    // --- Homie's corner
+    var side = el('aside', 'hp-side');
+    var bubble = el('div', 'hp-bubble');
+    bubble.setAttribute('aria-live', 'polite');
+    var whoTag = el('div', 'hp-who');
+    var whoName = el('b'), whoDid = el('span');
+    whoTag.appendChild(whoName); whoTag.appendChild(whoDid);
+    var spriteCanvas = el('canvas');
+    side.appendChild(bubble); side.appendChild(whoTag); side.appendChild(spriteCanvas);
+    main.appendChild(side);
+    homie.attach(spriteCanvas, { scale: 5 });
+    homie.onChange(function (h) {
+      setText(bubble, h.line);
+      whoTag.classList.toggle('is-on', !!h.who);
+      if (h.who) { setText(whoName, h.who.name); setText(whoDid, ' ' + h.who.did); }
+    });
+
+    // --- Bottom bar
+    var bottom = el('div', 'hp-bottom');
+    var hint = el('div', 'hp-hint');
+    hint.appendChild(S.icon('knob', MUTED, 3));
+    var hintText = el('span');
+    hint.appendChild(hintText);
+    var vol = el('div', 'hp-vol');
+    vol.appendChild(S.icon('vol', INK, 3));
+    var segs = el('div', 'hp-segs');
+    var segEls = [];
+    for (var i = 0; i < 20; i++) { var sg = el('i', 'hp-seg'); segs.appendChild(sg); segEls.push(sg); }
+    var volNum = el('div', 'hp-volnum');
+    vol.appendChild(segs); vol.appendChild(volNum);
+    bottom.appendChild(hint); bottom.appendChild(vol);
+    root.appendChild(bottom);
+
+    var screens = { now: now, queue: queue, voice: voice, idle: idle, zones: zonesScr };
+
+    /* ---------------------------------------------------------------- */
+    /* Which screen                                                      */
+    /* ---------------------------------------------------------------- */
+    function activeScreen(s) {
+      if (!s.zone || ui.screen === 'zones') return 'zones';
+      // Somebody else's search lowers the music here too, but only the
+      // screen that started it shows the search.
+      if (s.voice.phase !== 'off' && s.voice.owner === hub.id) return 'voice';
+      if (s.playback === 'stopped') return 'idle';
+      return ui.screen;
+    }
+    function openZones() {
+      var s = store.get();
+      ui.screen = 'zones';
+      ui.zoneCursor = 0;
+      s.zones.forEach(function (z, i) { if (s.zone && z.id === s.zone.id) ui.zoneCursor = i; });
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Auto-cycle between now playing and up next                        */
+    /* ---------------------------------------------------------------- */
+    function restartBar() {
+      cycleBar.classList.remove('is-running');
+      void cycleBar.offsetWidth; // restart the CSS transition
+      root.style.setProperty('--cycle-ms', opts.cycleMs + 'ms');
+      cycleBar.classList.add('is-running');
+    }
+    function scheduleFlip() {
+      clearTimeout(cycleTimer);
+      if (!ui.cycling) return;
+      restartBar();
+      cycleTimer = setTimeout(function () {
+        var scr = activeScreen(store.get());
+        if (scr === 'now' || scr === 'queue') {
+          ui.screen = scr === 'now' ? 'queue' : 'now';
+          render();
+        }
+        scheduleFlip();
+      }, opts.cycleMs);
+    }
+    function setCycling(on) {
+      clearTimeout(resumeTimer);
+      ui.cycling = !!on;
+      if (on) scheduleFlip();
+      else { clearTimeout(cycleTimer); cycleBar.classList.remove('is-running'); }
+      root.classList.toggle('is-cycling', ui.cycling);
+      notifyUi();
+    }
+    /* Any touch, turn or press: stop cycling, start again after a quiet spell. */
+    function touched() {
+      if (ui.cycling) setCycling(false);
+      clearTimeout(resumeTimer);
+      if (opts.resumeMs > 0) resumeTimer = setTimeout(function () { setCycling(true); }, opts.resumeMs);
+    }
+    function notifyUi() {
+      var snap = { screen: activeScreen(store.get()), cycling: ui.cycling };
+      uiListeners.forEach(function (fn) { fn(snap); });
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Input                                                             */
+    /* ---------------------------------------------------------------- */
+    function moveCursor(key, dir, length) {
+      if (!length) return;
+      ui[key] = Math.max(0, Math.min(length - 1, ui[key] + dir));
+    }
+
+    function onInput(a) {
+      var s = store.get();
+      var scr = activeScreen(s);
+      if (!(a.type === 'preset' && a.phase === 'up')) touched();
+
+      if (a.type === 'turn') {
+        if (scr === 'now') hub.nudgeVolume(a.dir * 2);
+        else {
+          if (scr === 'queue') moveCursor('cursor', a.dir, s.queue.length);
+          else if (scr === 'zones') moveCursor('zoneCursor', a.dir, s.zones.length);
+          else if (scr === 'idle') moveCursor('pickCursor', a.dir, s.picks.length);
+          else if (scr === 'voice' && s.voice.phase === 'results') moveCursor('resultCursor', a.dir, s.voice.results.length);
+          homie.react('knob', { dir: a.dir });
+        }
+      } else if (a.type === 'press') {
+        if (scr === 'now') hub.toggle();
+        else if (scr === 'queue') chooseQueue(ui.cursor);
+        else if (scr === 'zones') chooseZone(ui.zoneCursor);
+        else if (scr === 'idle') choosePick(ui.pickCursor);
+        else if (scr === 'voice') {
+          if (s.voice.phase === 'results') chooseResult(ui.resultCursor);
+          else if (s.voice.phase === 'listening') hub.voiceStop();
+        }
+      } else if (a.type === 'back') {
+        if (scr === 'voice') hub.voiceCancel();
+        else if (scr === 'queue') ui.screen = 'now';
+        else if (scr === 'zones') { if (s.zone) ui.screen = 'now'; }
+        else openZones();
+      } else if (a.type === 'menu') {
+        // The fifth button: speakers. Also a second way out, in case the
+        // back button's key never reaches the page.
+        if (scr === 'voice') hub.voiceCancel();
+        if (scr === 'zones') { if (s.zone) ui.screen = 'now'; }
+        else openZones();
+      } else if (a.type === 'preset' && s.zone) {
+        if (a.n === 4) presetTalk(a.phase, s);
+        else if (a.phase === 'down') {
+          if (a.n === 1 || a.n === 2) {
+            if (scr === 'voice') hub.voiceCancel();
+            ui.screen = a.n === 1 ? 'now' : 'queue';
+          } else if (a.n === 3) hub.next();
+        }
+      }
+      render();
+    }
+
+    /* Preset 4 is press-to-talk. Held: listens until let go. Tapped: listens
+       until tapped again (or until the hub decides the phrase has ended). */
+    function presetTalk(phase, s) {
+      if (phase === 'down') {
+        var mine = s.voice.owner === hub.id;
+        if (s.voice.phase === 'listening' && mine) { ui.holdStart = 0; hub.voiceStop(); return; }
+        if (s.voice.phase === 'listening') return; // somebody else is talking
+        if (ui.screen === 'zones') ui.screen = 'now';
+        ui.holdStart = Date.now();
+        ui.resultCursor = 0;
+        hub.voiceStart(opts.voiceOptions ? opts.voiceOptions() : undefined);
+      } else if (ui.holdStart) {
+        var held = Date.now() - ui.holdStart;
+        ui.holdStart = 0;
+        if (held > 450 && store.get().voice.phase === 'listening') hub.voiceStop();
+      }
+    }
+
+    function chooseQueue(index) {
+      if (!store.get().queue[index]) return;
+      hub.playQueueItem(index);
+      ui.cursor = 0;
+      ui.screen = 'now';
+    }
+    function chooseZone(index) {
+      var s = store.get();
+      var z = s.zones[index];
+      if (!z) return;
+      ui.screen = 'now';
+      ui.cursor = 0;
+      if (!s.zone || s.zone.id !== z.id) hub.tuneIn(z.id);
+    }
+    function choosePick(index) {
+      var p = store.get().picks[index];
+      if (!p) return;
+      ui.screen = 'now';
+      hub.playPick(p.id);
+    }
+    function chooseResult(index) {
+      var item = hub.voicePick(index);
+      if (!item) return;
+      ui.screen = 'queue';
+      ui.newQid = item.qid;
+      ui.cursor = Math.max(0, store.get().queue.length - 1);
+      clearTimeout(newTimer);
+      newTimer = setTimeout(function () { ui.newQid = null; render(); }, 6000);
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Render                                                            */
+    /* ---------------------------------------------------------------- */
+    function changed(name, value) {
+      if (keys[name] === value) return false;
+      keys[name] = value;
+      return true;
+    }
+
+    function trackRow(t, o) {
+      var b = el('button', 'hp-row');
+      b.type = 'button';
+      b.appendChild(H.art(t.id));
+      var text = el('div', 'hp-row-text');
+      text.appendChild(el('b', null, t.title));
+      text.appendChild(el('span', null, t.artist + (t.addedBy ? ' \u00b7 added by ' + t.addedBy : '')));
+      b.appendChild(text);
+      if (t.votes) b.appendChild(el('span', 'hp-row-votes', '\u25b2 ' + t.votes));
+      b.appendChild(el('span', 'hp-row-meta', H.clock(t.duration)));
+      b.appendChild(el('span', 'hp-row-act', o.action));
+      return b;
+    }
+
+    function keepInView(list, index) {
+      var row = list.children[index];
+      if (!row) return;
+      var topY = row.offsetTop - list.offsetTop, bottomY = topY + row.offsetHeight;
+      if (topY < list.scrollTop) list.scrollTop = topY;
+      else if (bottomY > list.scrollTop + list.clientHeight) list.scrollTop = bottomY - list.clientHeight;
+    }
+
+    function renderNow(s) {
+      var t = s.track;
+      if (!t) return;
+      if (changed('now.track', t.id)) {
+        clear(artBox);
+        artBox.appendChild(H.art(t.id));
+        setText(title, t.title);
+        setText(artist, t.artist);
+        setText(album, t.album || '');
+      }
+      setText(chipZoneName, s.zone ? s.zone.name : '');
+      setText(chipSource, t.source || '');
+      chipSource.style.display = t.source ? '' : 'none';
+      var paused = s.playback === 'paused';
+      if (changed('now.paused', paused)) {
+        now.classList.toggle('hp-paused', paused);
+        chipState.style.display = paused ? '' : 'none';
+        clear(bPlay);
+        bPlay.appendChild(S.icon(paused ? 'play' : 'pause', DARK, 3));
+        bPlay.appendChild(el('span', null, paused ? 'Play' : 'Pause'));
+      }
+      var next = s.queue[0];
+      setText(peekTitle, next ? next.title : 'Nothing queued');
+      renderProgress(s);
+    }
+
+    function renderProgress(s) {
+      if (!s.track) return;
+      var p = H.livePosition(s), d = s.track.duration || 1;
+      var w = Math.round(p / d * 1000) / 10 + '%';
+      if (changed('now.bar', w)) barFill.style.width = w;
+      setText(tElapsed, H.clock(p));
+      setText(tLeft, '-' + H.clock(d - p));
+    }
+
+    function renderQueue(s) {
+      var ids = s.queue.map(function (t) { return t.qid + ':' + (t.votes || 0); }).join(',');
+      if (changed('queue.rows', ids)) {
+        clear(qList);
+        if (!s.queue.length) qList.appendChild(el('div', 'hp-empty', 'Nothing queued. Hold search and ask for a song.'));
+        s.queue.forEach(function (t, i) {
+          var row = trackRow(t, { action: 'Play now' });
+          row.addEventListener('click', function (e) {
+            touched();
+            if (ui.cursor === i && e.target.classList.contains('hp-row-act')) chooseQueue(i);
+            else ui.cursor = i;
+            render();
+          });
+          qList.appendChild(row);
+        });
+        var total = s.queue.reduce(function (n, t) { return n + (t.duration || 0); }, 0);
+        setText(qMeta, (s.zone ? s.zone.name + ' \u00b7 ' : '') + s.queue.length + (s.queue.length === 1 ? ' song' : ' songs') + ' \u00b7 ' + Math.round(total / 60) + ' min');
+        keys['queue.sel'] = null;
+      }
+      if (ui.cursor >= s.queue.length) ui.cursor = Math.max(0, s.queue.length - 1);
+      if (changed('queue.sel', ui.cursor + '|' + ui.newQid)) {
+        for (var i = 0; i < qList.children.length; i++) {
+          var c = qList.children[i];
+          if (!c.classList.contains('hp-row')) continue;
+          c.classList.toggle('is-sel', i === ui.cursor);
+          c.classList.toggle('is-new', !!ui.newQid && s.queue[i] && s.queue[i].qid === ui.newQid);
+        }
+        keepInView(qList, ui.cursor);
+      }
+    }
+
+    function renderVoice(s) {
+      var v = s.voice;
+      var listening = v.phase === 'listening';
+      search.classList.toggle('is-live', listening);
+      if (changed('voice.text', v.phase + '|' + v.text)) {
+        clear(searchText);
+        if (v.text) {
+          searchText.className = 'hp-search-text';
+          searchText.appendChild(document.createTextNode(v.text));
+        } else {
+          searchText.className = 'hp-search-text is-placeholder';
+          searchText.appendChild(document.createTextNode(v.phase === 'error' ? 'Nothing heard' : 'Say a song, an artist or a mood'));
+        }
+        if (listening) searchText.appendChild(el('i', 'hp-caret'));
+      }
+
+      var bodyKey = v.phase + '|' + v.results.map(function (t) { return t.id; }).join(',') + '|' + (listening ? s.volume + '>' + s.outputVolume : '');
+      if (changed('voice.body', bodyKey)) {
+        clear(voiceBody);
+        clearInterval(meterTimer);
+        if (listening) {
+          var low = el('div', 'hp-lowered');
+          var bars = el('div', 'hp-lowered-bars');
+          for (var i = 0; i < 8; i++) {
+            var bEl = el('i', (i + 1) * 12.5 > s.outputVolume + 6 ? 'is-gone' : '');
+            bEl.style.height = (6 + i * 4) + 'px';
+            bars.appendChild(bEl);
+          }
+          var words = el('div');
+          words.appendChild(el('b', null, 'Music lowered so Homie can hear'));
+          words.appendChild(el('span', null, 'Volume ' + s.volume + ' is down to ' + s.outputVolume + '. It comes back when he stops listening.'));
+          low.appendChild(bars); low.appendChild(words);
+          voiceBody.appendChild(low);
+
+          var meter = el('div', 'hp-meter');
+          var cells = [];
+          for (var m = 0; m < 24; m++) { var c = el('i'); meter.appendChild(c); cells.push(c); }
+          voiceBody.appendChild(meter);
+          var beat = 0;
+          var draw = function () {
+            beat++;
+            for (var k = 0; k < cells.length; k++) {
+              var h = S.motion.reduced() ? 10 : 6 + 4 * Math.round(4 * Math.abs(Math.sin(beat * 0.9 + k * 0.7) * Math.cos(beat * 0.37 + k)));
+              cells[k].style.height = h + 'px';
+            }
+          };
+          draw();
+          meterTimer = setInterval(draw, 220);
+
+          var tip = el('div', 'hp-voice-tip');
+          tip.appendChild(el('b', null, 'Let go'));
+          tip.appendChild(document.createTextNode(' when you have said it. If you tapped, tap search again. Back cancels.'));
+          voiceBody.appendChild(tip);
+        } else if (v.phase === 'thinking') {
+          voiceBody.appendChild(el('div', 'hp-voice-tip', 'Looking through the music\u2026'));
+        } else if (v.phase === 'error') {
+          var err = el('div', 'hp-voice-tip');
+          err.appendChild(el('b', null, 'Hold the search button'));
+          err.appendChild(document.createTextNode(' and say a song, an artist or a mood. Press back to leave.'));
+          voiceBody.appendChild(err);
+        } else if (v.phase === 'results') {
+          if (!v.results.length) {
+            var none = el('div', 'hp-voice-tip');
+            none.appendChild(el('b', null, 'Nothing matched.'));
+            none.appendChild(document.createTextNode(' Hold the search button and try other words, or press back.'));
+            voiceBody.appendChild(none);
+          } else {
+            var list = el('div', 'hp-list');
+            v.results.forEach(function (t, i) {
+              var row = trackRow(t, { action: 'Add to queue' });
+              row.addEventListener('click', function (e) {
+                touched();
+                if (ui.resultCursor === i && e.target.classList.contains('hp-row-act')) chooseResult(i);
+                else ui.resultCursor = i;
+                render();
+              });
+              list.appendChild(row);
+            });
+            voiceBody.appendChild(list);
+          }
+        }
+        keys['voice.sel'] = null;
+      }
+      if (v.phase === 'results' && v.results.length && changed('voice.sel', ui.resultCursor)) {
+        var rl = voiceBody.querySelector('.hp-list');
+        for (var r = 0; r < rl.children.length; r++) rl.children[r].classList.toggle('is-sel', r === ui.resultCursor);
+        keepInView(rl, ui.resultCursor);
+      }
+    }
+
+    function renderZones(s) {
+      var key = s.zones.map(function (z) { return z.id + z.playback + z.title + z.listeners; }).join('|') + '|' + (s.zone ? s.zone.id : '');
+      if (changed('zones.rows', key)) {
+        clear(zList);
+        s.zones.forEach(function (z, i) {
+          var here = s.zone && s.zone.id === z.id;
+          var b = el('button', 'hp-row hp-zone' + (here ? ' is-here' : ''));
+          b.type = 'button';
+          var ic = el('span', 'hp-zone-icon');
+          ic.appendChild(S.icon('speaker', here ? TEAL : INK, 4));
+          b.appendChild(ic);
+          var text = el('div', 'hp-row-text');
+          text.appendChild(el('b', null, z.name));
+          var doing = z.playback === 'playing' ? 'Playing ' + z.title : (z.playback === 'paused' ? 'Paused on ' + z.title : 'Quiet');
+          text.appendChild(el('span', null, z.kind + ' \u00b7 ' + doing));
+          b.appendChild(text);
+          b.appendChild(el('span', 'hp-row-meta', here ? 'You are here' : (z.listeners ? z.listeners + ' tuned in' : '')));
+          b.appendChild(el('span', 'hp-row-act', here ? 'Go back' : 'Tune in'));
+          b.addEventListener('click', function (e) {
+            touched();
+            if (ui.zoneCursor === i && e.target.classList.contains('hp-row-act')) chooseZone(i);
+            else ui.zoneCursor = i;
+            render();
+          });
+          zList.appendChild(b);
+        });
+        setText(zMeta, s.zones.length + ' speakers');
+        keys['zones.sel'] = null;
+      }
+      if (ui.zoneCursor >= s.zones.length) ui.zoneCursor = Math.max(0, s.zones.length - 1);
+      if (changed('zones.sel', ui.zoneCursor)) {
+        for (var i = 0; i < zList.children.length; i++) zList.children[i].classList.toggle('is-sel', i === ui.zoneCursor);
+        keepInView(zList, ui.zoneCursor);
+      }
+    }
+
+    function renderIdle(s) {
+      setText(iHead.firstChild, 'Pick something for ' + (s.zone ? s.zone.name : 'this speaker'));
+      if (changed('idle.picks', s.picks.map(function (p) { return p.id; }).join(','))) {
+        clear(picksBox);
+        s.picks.forEach(function (p, i) {
+          var b = el('button', 'hp-pick');
+          b.type = 'button';
+          b.appendChild(H.art(p.id + p.title));
+          var text = el('div');
+          text.appendChild(el('b', null, p.title));
+          text.appendChild(el('span', null, p.note || ''));
+          b.appendChild(text);
+          b.addEventListener('click', function () { touched(); ui.pickCursor = i; choosePick(i); render(); });
+          picksBox.appendChild(b);
+        });
+        keys['idle.sel'] = null;
+      }
+      if (changed('idle.sel', ui.pickCursor)) {
+        for (var i = 0; i < picksBox.children.length; i++) picksBox.children[i].classList.toggle('is-sel', i === ui.pickCursor);
+      }
+    }
+
+    function renderVolume(s) {
+      var key = s.volume + '|' + s.outputVolume + '|' + s.ducked;
+      if (!changed('vol', key)) return;
+      var on = Math.round(s.outputVolume / 5), set = Math.round(s.volume / 5);
+      for (var i = 0; i < 20; i++) {
+        var cls = 'hp-seg';
+        if (i < on) cls += ' is-on' + (i >= H.LOUD_AT / 5 ? ' is-loud' : '');
+        else if (s.ducked && i < set) cls += ' is-ghost';
+        if (segEls[i].className !== cls) segEls[i].className = cls;
+      }
+      vol.classList.toggle('is-ducked', s.ducked);
+      vol.classList.toggle('is-loud', !s.ducked && s.volume >= H.LOUD_AT);
+      setText(volNum, s.ducked ? 'Music lowered ' + s.volume + ' \u2192 ' + s.outputVolume : String(s.volume));
+      if (keys['vol.seen']) {
+        vol.classList.add('is-hot');
+        clearTimeout(hotTimer);
+        hotTimer = setTimeout(function () { vol.classList.remove('is-hot'); }, 1200);
+      }
+      keys['vol.seen'] = true;
+    }
+
+    var HINTS = {
+      now: 'Turn for volume \u00b7 press to pause \u00b7 back for speakers',
+      nowPaused: 'Turn for volume \u00b7 press to play \u00b7 back for speakers',
+      zones: 'Turn to choose \u00b7 press to tune in',
+      queue: 'Turn to choose \u00b7 press to play it now',
+      idle: 'Turn to choose \u00b7 press to play \u00b7 back for speakers',
+      listening: 'Say a song, an artist or a mood',
+      thinking: 'Back to cancel',
+      results: 'Turn to choose \u00b7 press to add \u00b7 back to cancel',
+      error: 'Hold search to try again \u00b7 back to leave'
+    };
+
+    function render() {
+      var s = store.get();
+      var scr = activeScreen(s);
+
+      if (changed('screen', scr)) {
+        Object.keys(screens).forEach(function (k) { screens[k].classList.toggle('is-on', k === scr); });
+        clearInterval(howTimer);
+        if (scr === 'idle') {
+          var lit = 0;
+          var light = function () { hows.forEach(function (h, i) { h.classList.toggle('is-lit', i === lit); }); lit = (lit + 1) % hows.length; };
+          light();
+          howTimer = setInterval(light, 4000);
+        }
+        if (scr !== 'voice') { clearInterval(meterTimer); keys['voice.body'] = null; }
+        notifyUi();
+      }
+
+      tabs[0].classList.toggle('is-on', scr === 'now');
+      tabs[1].classList.toggle('is-on', scr === 'queue');
+      tabs[3].classList.toggle('is-on', scr === 'voice');
+      tabs[3].classList.toggle('is-hot', scr === 'voice' && s.voice.phase === 'listening');
+      top.classList.toggle('is-off', !s.zone);
+
+      if (scr === 'now') renderNow(s);
+      else if (scr === 'queue') renderQueue(s);
+      else if (scr === 'voice') renderVoice(s);
+      else if (scr === 'zones') renderZones(s);
+      else renderIdle(s);
+
+      renderVolume(s);
+      var hintKey = scr === 'voice' ? s.voice.phase : (scr === 'now' && s.playback === 'paused' ? 'nowPaused' : scr);
+      setText(hintText, HINTS[hintKey] || '');
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Wire up                                                           */
+    /* ---------------------------------------------------------------- */
+    var unsubscribe = store.subscribe(function (s, prev) {
+      // A song this panel did not add: point it out if the list is showing.
+      var e = s.event;
+      if (e && (!prev.event || prev.event.seq !== e.seq) && ((e.type === 'added' && e.data.by) || e.type === 'boost')) {
+        ui.newQid = e.data.qid;
+        clearTimeout(newTimer);
+        newTimer = setTimeout(function () { ui.newQid = null; render(); }, 6000);
+      }
+      render();
+    });
+    var progressTimer = setInterval(function () {
+      var s = store.get();
+      if (activeScreen(s) === 'now') renderProgress(s);
+    }, 1000);
+    var stopInput = opts.input ? H.createInput(onInput, { wheelTarget: root }) : null;
+    // A long press on a touch screen must not open the browser's menu.
+    root.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+    render();
+    setCycling(true);
+
+    return {
+      /* For the demo harness and for tests. */
+      input: onInput,
+      show: function (screen) {
+        touched();
+        if (screen === 'zones') openZones();
+        else ui.screen = screen === 'queue' ? 'queue' : 'now';
+        render();
+      },
+      setCycling: setCycling,
+      setCycleMs: function (ms) { opts.cycleMs = ms; if (ui.cycling) scheduleFlip(); },
+      onUi: function (fn) { uiListeners.push(fn); notifyUi(); },
+      screen: function () { return activeScreen(store.get()); },
+      companion: homie,
+      destroy: function () {
+        unsubscribe();
+        [cycleTimer, resumeTimer, hotTimer, newTimer].forEach(clearTimeout);
+        [howTimer, meterTimer, progressTimer].forEach(clearInterval);
+        if (stopInput) stopInput();
+      }
+    };
+  };
+})(window.Homie = window.Homie || {});

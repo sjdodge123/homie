@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Homie panel test</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #141416; color: #f2f2f2;
+    font: 18px/1.3 sans-serif; overflow: hidden; user-select: none; }
+  #frame { position: absolute; inset: 0; border: 2px solid #5dcaa5; box-sizing: border-box; }
+  h1 { font-size: 26px; margin: 14px 20px 2px; font-weight: 600; }
+  #size { margin: 0 20px; color: #a0a0a8; font-size: 15px; }
+  #cols { display: flex; gap: 16px; margin: 12px 20px 0; }
+  .col { flex: 1; min-width: 0; }
+  .label { color: #5dcaa5; font-size: 14px; margin-bottom: 4px; }
+  .big { font-size: 30px; font-weight: 600; min-height: 38px; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; }
+  #log { margin: 10px 20px 0; height: 170px; overflow: hidden; font: 14px/1.35 monospace;
+    color: #c8c8d0; white-space: pre; }
+  #dot { position: absolute; width: 44px; height: 44px; margin: -22px 0 0 -22px;
+    border-radius: 50%; background: #7f77dd; display: none; pointer-events: none; }
+  #credit { position: absolute; left: 20px; right: 20px; bottom: 10px; color: #a0a0a8; font-size: 13px; }
+</style>
+</head>
+<body>
+<div id="frame"></div>
+<h1>Homie panel test</h1>
+<p id="size"></p>
+<div id="cols">
+  <div class="col"><div class="label">Last key</div><div class="big" id="key">press a button</div></div>
+  <div class="col"><div class="label">Knob</div><div class="big" id="knob">turn the knob</div></div>
+  <div class="col"><div class="label">Touch</div><div class="big" id="touch">tap the screen</div></div>
+</div>
+<div id="log"></div>
+<div id="dot"></div>
+<div id="credit">Firmware built with nixos-superbird by Joey Eamigh and Thing Labs.</div>
+<script>
+(function () {
+  var lines = [];
+  var knobTotal = 0;
+  var el = function (id) { return document.getElementById(id); };
+
+  function log(text) {
+    var t = new Date();
+    var stamp = ('0' + t.getMinutes()).slice(-2) + ':' + ('0' + t.getSeconds()).slice(-2);
+    lines.unshift(stamp + '  ' + text);
+    lines.length = Math.min(lines.length, 8);
+    el('log').textContent = lines.join('\n');
+  }
+
+  function showSize() {
+    el('size').textContent = 'Viewport ' + window.innerWidth + ' x ' + window.innerHeight +
+      ', pixel ratio ' + window.devicePixelRatio;
+  }
+  window.addEventListener('resize', showSize);
+  showSize();
+
+  ['keydown', 'keyup'].forEach(function (type) {
+    window.addEventListener(type, function (e) {
+      var text = type + ' key="' + e.key + '" code="' + e.code + '" keyCode=' + e.keyCode;
+      if (type === 'keydown') { el('key').textContent = e.key + ' (' + e.keyCode + ')'; }
+      log(text);
+      e.preventDefault();
+    }, true);
+  });
+
+  window.addEventListener('wheel', function (e) {
+    knobTotal += e.deltaY > 0 || e.deltaX > 0 ? 1 : -1;
+    el('knob').textContent = 'position ' + knobTotal;
+    log('wheel deltaX=' + e.deltaX + ' deltaY=' + e.deltaY + ' mode=' + e.deltaMode);
+    e.preventDefault();
+  }, { passive: false, capture: true });
+
+  function point(kind, x, y) {
+    x = Math.round(x); y = Math.round(y);
+    el('touch').textContent = x + ', ' + y;
+    var dot = el('dot');
+    dot.style.left = x + 'px'; dot.style.top = y + 'px'; dot.style.display = 'block';
+    log(kind + ' at ' + x + ', ' + y);
+  }
+  window.addEventListener('touchstart', function (e) {
+    var t = e.changedTouches[0];
+    point('touchstart (' + e.touches.length + ' finger)', t.clientX, t.clientY);
+  }, { passive: true });
+  window.addEventListener('touchmove', function (e) {
+    var t = e.changedTouches[0];
+    var dot = el('dot');
+    dot.style.left = t.clientX + 'px'; dot.style.top = t.clientY + 'px';
+  }, { passive: true });
+  window.addEventListener('mousedown', function (e) { point('mousedown', e.clientX, e.clientY); });
+
+  log('page loaded: ' + navigator.userAgent.replace(/^.*(Chrom\w+\/[\d.]+).*$/, '$1'));
+})();
+</script>
+</body>
+</html>

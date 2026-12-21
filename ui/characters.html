@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Homie: character takes</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="css/homie.css">
+<style>
+  body { margin: 0; background: #0d0b14; color: var(--ink); font-family: var(--font); line-height: 1.45; }
+  header { padding: 28px 32px 8px; max-width: 1640px; margin: 0 auto; }
+  h1 { margin: 0 0 6px; font-size: 26px; }
+  header p { margin: 0 0 6px; color: var(--ink-2); max-width: 70ch; }
+  a { color: var(--teal); }
+  .bar { display: flex; flex-wrap: wrap; gap: 18px 28px; align-items: center; padding: 12px 32px; max-width: 1640px; margin: 0 auto; color: var(--ink-2); font-size: 14px; }
+  .bar label { display: flex; align-items: center; gap: 8px; }
+  .takes { display: flex; flex-wrap: wrap; gap: 20px; padding: 12px 32px 40px; max-width: 1640px; margin: 0 auto; }
+  h2.group { max-width: 1640px; margin: 18px auto 0; padding: 0 32px; font-size: 18px; color: var(--ink-2); font-weight: 600; }
+  .take { flex: 1 1 360px; min-width: 340px; background: var(--bg); border: 2px solid var(--line); }
+  .take h2 { margin: 0; padding: 14px 18px 0; font-size: 20px; }
+  .take h2 small { font-weight: 400; color: var(--ink-3); font-size: 14px; margin-left: 6px; }
+  .take p { margin: 6px 18px 12px; color: var(--ink-2); font-size: 14px; min-height: 5.8em; }
+  .pair { display: flex; background: var(--bg-2); border-top: 2px solid var(--line); border-bottom: 2px solid var(--line); }
+  .pair figure { flex: 1 1 0; margin: 0; padding: 14px 0 10px; text-align: center; }
+  .pair figure + figure { border-left: 2px solid var(--line); }
+  .pair canvas { margin: 0 auto; }
+  figcaption { margin-top: 6px; font-family: var(--mono); font-size: 13px; color: var(--ink-2); }
+  .moods { display: flex; flex-wrap: wrap; gap: 4px; padding: 12px 14px; }
+  .moods button { background: var(--bg-2); border: 2px solid var(--line); padding: 4px 2px 6px; margin: 0; cursor: pointer; color: var(--ink-2); font: 12px var(--mono); width: 88px; }
+  .moods button:hover { border-color: var(--teal); color: var(--ink); }
+  .moods canvas { margin: 0 auto 2px; }
+  .swatches { display: flex; gap: 0; padding: 0 18px 14px; align-items: center; }
+  .swatches i { display: block; width: 22px; height: 22px; }
+  .swatches span { margin-left: 12px; font-size: 13px; color: var(--ink-3); }
+  .use { display: block; padding: 12px 18px; border-top: 2px solid var(--line); font-weight: 600; text-decoration: none; }
+  .use:hover { background: var(--bg-3); }
+  .sizes { display: flex; align-items: flex-end; gap: 14px; padding: 4px 18px 14px; color: var(--ink-3); font-size: 12px; font-family: var(--mono); }
+  .sizes div { text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Takes on Homie</h1>
+  <p>Each is an original little robot drawn on the same 40 by 40 grid, shown idle and dancing. They share one set of animations, so whichever you pick already has every mood and every dance style. Tap a small mood to replay it on the big figure.</p>
+  <p><a href="index.html">Back to the panel demo</a></p>
+</header>
+<div class="bar">
+  <label>Tempo <input id="bpm" type="range" min="60" max="180" value="110"> <output id="bpm-out">110 bpm</output></label>
+  <label><input id="rm" type="checkbox"> Reduced motion</label>
+</div>
+<h2 class="group">Gable, and three iterations on him</h2>
+<main class="takes" id="takes-gable"></main>
+<h2 class="group">The other two directions</h2>
+<section class="takes" id="takes-other"></section>
+
+<script src="js/sprites.js"></script>
+<script src="js/characters.js"></script>
+<script>
+(function () {
+  var H = window.Homie, S = H.sprites;
+  var MOODS = [
+    ['idle', 'Paused'], ['dance', 'Pop'], ['danceRock', 'Rock'], ['danceHipHop', 'Hip-hop'],
+    ['danceElectro', 'Electronic'], ['danceJazz', 'Jazz'], ['danceClassical', 'Classical'],
+    ['danceCountry', 'Country'], ['danceChill', 'Chill'], ['danceKids', 'Kids'], ['danceFestive', 'Festive'], ['sleep', 'Asleep'], ['listen', 'Listening'],
+    ['think', 'Searching'], ['knob', 'Knob'], ['volUp', 'Louder'], ['volDown', 'Quieter'],
+    ['loud', 'Too loud'], ['skip', 'Skip'], ['cheer', 'Song added'], ['boost', 'Boosted'],
+    ['greet', 'Tuned in'], ['hark', 'Voice opens'], ['wake', 'Wake']
+  ];
+  var LOOPS = { idle: 1, dance: 1, sleep: 1, listen: 1, think: 1 };
+  Object.keys(S.ANIMS).forEach(function (k) { if (S.ANIMS[k].beat) LOOPS[k] = 1; });
+  var bpm = 110;
+  var dancers = [];
+
+  H.characters.list.forEach(function (ch, n) {
+    var takes = document.getElementById(ch.family === 'gable' ? 'takes-gable' : 'takes-other');
+    var card = document.createElement('section');
+    card.className = 'take';
+    card.innerHTML =
+      '<h2>' + ch.name + ' <small>' + (ch.id === H.characters.defaultId ? 'used in the panel now' : ch.id) + '</small></h2>' +
+      '<p>' + ch.blurb + '</p>' +
+      '<div class="pair"><figure><canvas></canvas><figcaption>idle</figcaption></figure>' +
+      '<figure><canvas></canvas><figcaption>dancing</figcaption></figure></div>' +
+      '<div class="moods"></div>' +
+      '<div class="sizes"></div>' +
+      '<div class="swatches"></div>' +
+      '<a class="use" href="index.html?character=' + ch.id + '">Try ' + ch.name + ' in the panel</a>';
+    takes.appendChild(card);
+
+    var canvases = card.querySelectorAll('.pair canvas');
+    var idle = S.create(canvases[0], { character: ch, scale: 4 });
+    var dance = S.create(canvases[1], { character: ch, scale: 4 });
+    var idleCap = card.querySelectorAll('figcaption')[0];
+    idle.play('idle');
+    dance.play('dance', { bpm: bpm });
+    dancers.push(dance);
+
+    var moods = card.querySelector('.moods');
+    MOODS.forEach(function (m) {
+      var b = document.createElement('button');
+      var c = document.createElement('canvas');
+      S.still(c, ch, m[0]);
+      c.style.width = '80px';
+      c.style.height = '80px';
+      b.appendChild(c);
+      b.appendChild(document.createTextNode(m[1]));
+      b.addEventListener('click', function () {
+        idleCap.textContent = m[1].toLowerCase();
+        if (LOOPS[m[0]]) idle.play(m[0], { bpm: bpm });
+        else idle.play(m[0], { once: true, onDone: function () { idleCap.textContent = 'idle'; idle.play('idle'); } });
+      });
+      moods.appendChild(b);
+    });
+
+    var sizes = card.querySelector('.sizes');
+    [[1, '1x'], [2, '2x'], [3, '3x']].forEach(function (s) {
+      var d = document.createElement('div');
+      var c = document.createElement('canvas');
+      S.still(c, ch, 'idle');
+      c.style.width = (40 * s[0]) + 'px';
+      c.style.height = (40 * s[0]) + 'px';
+      d.appendChild(c);
+      d.appendChild(document.createTextNode(s[1]));
+      sizes.appendChild(d);
+    });
+    var note = document.createElement('div');
+    note.textContent = 'panel uses 5x, shown above at 4x';
+    sizes.appendChild(note);
+
+    var sw = card.querySelector('.swatches');
+    var seen = {};
+    Object.keys(ch.palette).forEach(function (k) {
+      var col = ch.palette[k];
+      if (seen[col]) return;
+      seen[col] = 1;
+      var i = document.createElement('i');
+      i.style.background = col;
+      sw.appendChild(i);
+    });
+    var count = document.createElement('span');
+    count.textContent = Object.keys(seen).length + ' colours';
+    sw.appendChild(count);
+  });
+
+  var slider = document.getElementById('bpm');
+  slider.addEventListener('input', function () {
+    bpm = +slider.value;
+    document.getElementById('bpm-out').textContent = bpm + ' bpm';
+    dancers.forEach(function (d) { d.setTempo(bpm); });
+  });
+  var rm = document.getElementById('rm');
+  rm.checked = S.motion.reduced();
+  rm.addEventListener('change', function () { S.motion.set(rm.checked); });
+  S.motion.apply();
+})();
+</script>
+</body>
+</html>

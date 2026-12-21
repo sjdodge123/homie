@@ -1,0 +1,34 @@
+# Third-party tools are fetched by scripts/setup-flash-tools.sh, not vendored.
+tools/
+
+# Stock firmware dumps are device-specific, large, and contain the original
+# vendor software. Never commit or publish them.
+backups/
+
+# Built firmware images and build output.
+out/
+result
+*.img
+*.dump
+
+# Per-home settings: network addresses, device names, accounts, tokens.
+config/*.local.*
+.env
+.env.*
+!.env.example
+
+# Logs.
+*.log
+
+# Python and editor noise.
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Test recordings from panel microphones (may contain voices).
+recordings/
+
+# Per-home firmware settings and the staged copy of ui/ used by the build.
+firmware/local.nix
+firmware/panel-ui/
