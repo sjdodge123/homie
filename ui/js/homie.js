@@ -64,15 +64,15 @@
   var REACTIONS = {
     tuned: {
       anim: 'greet', did: 'tuned in', hold: 3200,
-      line: function (d) { return d.by ? d.by + ' tuned in. Hello.' : 'Tuned in' + (d.zone ? ' to ' + d.zone : '') + '. Hello.'; }
+      line: function (d) { return d.by ? d.by + ' tuned in. Hello.' : 'Tuned in' + (d.zone ? ' to ' + short(d.zone, 30) : '') + '. Hello.'; }
     },
     added: {
       anim: 'cheer', did: 'added a song', hold: 5000,
-      line: function (d) { return (d.by ? d.by + ' added ' : 'Added ') + (d.title || 'a song') + '. Nice pick.'; }
+      line: function (d) { return (d.by ? d.by + ' added ' : 'Added ') + (d.title ? short(d.title, TITLE_MAX) : 'a song') + '. Nice pick.'; }
     },
     boost: {
       anim: 'boost', did: 'boosted a song', hold: 3800,
-      line: function (d) { return (d.by ? d.by + ' boosted ' : 'Boosted ') + (d.title || 'a song') + '. Up it goes.'; }
+      line: function (d) { return (d.by ? d.by + ' boosted ' : 'Boosted ') + (d.title ? short(d.title, TITLE_MAX) : 'a song') + '. Up it goes.'; }
     },
     skip: {
       anim: 'skip', hold: 2400,
@@ -114,6 +114,17 @@
 
   var STALE_MS = 1500; // an event older than this (joined late) is not replayed
 
+  /* Real titles and names can be very long; his speech bubble is not. */
+  function short(text, max) {
+    text = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+    if (text.length <= max) return text;
+    var cut = text.slice(0, max - 1);
+    var space = cut.lastIndexOf(' ');
+    if (space > max * 0.6) cut = cut.slice(0, space);
+    return cut.replace(/[\s,.;:\u2013\u2014(\[-]+$/, '') + '\u2026';
+  }
+  var TITLE_MAX = 38, NAME_MAX = 16;
+
   H.REACTIONS = REACTIONS;
 
   H.createCompanion = function (hub, opts) {
@@ -140,14 +151,18 @@
       var v = s.voice;
       var mine = !v.owner || v.owner === hub.id;
       if (v.phase === 'listening') return 'Homie is listening\u2026';
-      if (v.phase === 'thinking') return 'Homie is looking for \u201c' + v.text + '\u201d\u2026';
+      if (v.phase === 'thinking') return 'Homie is looking for \u201c' + short(v.text, TITLE_MAX) + '\u201d\u2026';
       if (v.phase === 'results' && mine) {
         return v.results.length
           ? 'Homie found ' + v.results.length + '. Pick one to add it.'
           : "Homie couldn't find that. Try saying it another way.";
       }
-      if (v.phase === 'error' && mine) return "Homie didn't catch that. Hold search and try again.";
-      if (s.playback === 'playing' && s.track) return "Homie's dancing to " + s.track.title + '.';
+      if (v.phase === 'error' && mine) {
+        return v.reason === 'unavailable'
+          ? "Homie can't hear yet. Add songs from a phone for now."
+          : "Homie didn't catch that. Hold search and try again.";
+      }
+      if (s.playback === 'playing' && s.track) return "Homie's dancing to " + short(s.track.title, TITLE_MAX) + '.';
       if (s.playback === 'paused') return MOOD_LINES.idle;
       return MOOD_LINES.sleep;
     }
@@ -157,8 +172,9 @@
     function animFor(mood, s) { return mood === 'dance' ? styleOf(s).anim : mood; }
 
     function currentLine(s) {
-      if (said && Date.now() < said.until) return said.text;
-      return baseLine(s);
+      var line = said && Date.now() < said.until ? said.text : baseLine(s);
+      // A shortened title already ends in an ellipsis: no full stop after it.
+      return line.replace(/\u2026\./g, '\u2026');
     }
     function currentWho() {
       return who && Date.now() < who.until ? { name: who.name, did: who.did } : null;
@@ -200,6 +216,7 @@
 
     function react(type, data, at) {
       data = data || {};
+      if (data.by) data = Object.assign({}, data, { by: short(data.by, NAME_MAX) });
       at = at || Date.now();
       var r = REACTIONS[type];
       if (!r) { publish(); return; }
@@ -246,6 +263,17 @@
       applyMood();
       publish();
     });
+
+    /* The real hub can refuse a command and say why ("That speaker is not
+       available."). Homie passes it on. The mock never does. */
+    if (hub.onNotice) {
+      hub.onNotice(function (notice) {
+        if (!notice || !notice.text) return;
+        said = { text: short(notice.text, 90), until: Date.now() + 4500 };
+        setTimeout(publish, 4530);
+        publish();
+      });
+    }
 
     return {
       /* Put Homie on a canvas. Returns the sprite player. */

@@ -2,9 +2,10 @@
  * Homie state.
  *
  * Every view (panel, phone, board) reads one small state object from a store
- * and never talks to the music system directly. Today the store is fed by
- * mock-hub.js; a real hub connection only has to keep this same object up to
- * date and offer the same commands (listed at the top of mock-hub.js).
+ * and never talks to the music system directly. The store is fed either by
+ * hub-client.js (the real hub, over a WebSocket) or by mock-hub.js (a
+ * pretend one); both keep this same object up to date and offer the same
+ * commands (listed at the top of mock-hub.js). open-hub.js picks.
  *
  * Each speaker (or speaker group) has its own queue. A screen tunes in to one
  * speaker, and its state object then describes that speaker. Every screen
@@ -29,7 +30,21 @@
  *                loaded: Homie naps and the panel shows the idle screen.
  *   track        the song playing now, or null when stopped:
  *                  { id, title, artist, album, source, duration, bpm, genres }
- *                duration is in seconds. bpm may be missing.
+ *                duration is in seconds, 0 when it is not known. bpm may
+ *                be missing. album and source may be ''.
+ *                Optional extras:
+ *                  live     true for a live stream such as a radio station.
+ *                           duration is then 0, and position / positionAt
+ *                           count from when the current song came on: a
+ *                           screen can say how long it has been on, never
+ *                           how long is left. Each song on a station has
+ *                           its own id.
+ *                  image    the artwork's address (see H.cover). From the
+ *                           real hub it is a path on the hub itself, such
+ *                           as /homie/art/..., not a full web address.
+ *                  palette  colours taken from it, each [r, g, b]:
+ *                           { background_dark, background_light, primary,
+ *                             accent, on_dark, on_light }
  *                genres is optional: a list of free-text strings, whatever
  *                the hub knows, most specific first (track, then album, then
  *                artist), for example ['indie rock', 'rock']. It may be
@@ -59,6 +74,9 @@
  *                  owner    id of the screen that started it. Only that screen
  *                           shows the search; the others just see Homie listen.
  *                  by       the name of whoever started it, or null
+ *                  reason   optional, with phase 'error': 'unavailable' when
+ *                           voice search is not set up at all, as opposed to
+ *                           nothing having been heard
  *   event        the most recent thing that happened, for Homie to react to:
  *                  { seq, type, at, data }
  *                seq goes up by one each time, so a view can tell a new event
@@ -133,10 +151,23 @@
     if (!s.track) return 0;
     var p = s.position;
     if (s.playback === 'playing') p += (Date.now() - s.positionAt) / 1000;
-    return Math.max(0, Math.min(s.track.duration || 0, p));
+    // A live stream, or a length nobody knows: it just keeps counting.
+    return Math.max(0, H.hasLength(s.track) ? Math.min(s.track.duration, p) : p);
   };
 
+  /* True when there is a length to draw a progress bar against. */
+  H.hasLength = function (track) {
+    return !!track && track.live !== true && track.duration > 0;
+  };
+  /* What to put where a song's length goes in a list. */
+  H.lengthLabel = function (track) {
+    if (track && track.live === true) return 'Live';
+    return H.hasLength(track) ? H.clock(track.duration) : '';
+  };
+
+  /* 3:07, or '' for a length nobody knows. */
   H.clock = function (seconds) {
+    if (!isFinite(seconds) || seconds === null) return '';
     seconds = Math.max(0, Math.floor(seconds));
     var m = Math.floor(seconds / 60), s = seconds % 60;
     return m + ':' + (s < 10 ? '0' : '') + s;

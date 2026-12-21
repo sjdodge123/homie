@@ -15,6 +15,12 @@ let
   # Everything the panel's own web server hands out. Built as its own store
   # path: pointing the web server at a folder inside the flake source makes it
   # bind-mount a path that is not on the device, and it fails to start.
+  # What the waiting page needs to know. Written at build time so the pages
+  # themselves stay the same for every home.
+  panelConfig = pkgs.writeText "homie-config.js" ''
+    window.HOMIE_PANEL = ${builtins.toJSON { hub = cfg.hubUrl; label = cfg.panelLabel; }};
+  '';
+
   panelSite = pkgs.runCommand "homie-panel-site" { } ''
     mkdir -p $out/test
     cp -r --no-preserve=mode ${./test-page}/. $out/test/
@@ -24,9 +30,28 @@ let
       else
         "cp --no-preserve=mode ${./test-page}/index.html $out/index.html"
     }
+    cp --no-preserve=mode ${./panel/connect.html} $out/connect.html
+    cp --no-preserve=mode ${panelConfig} $out/homie-config.js
   '';
 
-  startPage = if hasPanelUi then "panel.html" else "test/index.html";
+  # With a hub to find, start on the waiting page, which hands over to the
+  # hub's own pages once it answers. Without one, run from the copy on board.
+  startPage =
+    if cfg.hubUrl != null then
+      "connect.html"
+    else if hasPanelUi then
+      "panel.html"
+    else
+      "test/index.html";
+
+  # Browsers only allow the microphone on pages they consider secure, and a
+  # hub on a home network is plain http. Name the hub as trusted so voice
+  # search can work on pages it serves.
+  hubIsTrusted =
+    if cfg.hubUrl != null then
+      "--unsafely-treat-insecure-origin-as-secure=${cfg.hubUrl}"
+    else
+      "--disable-sync";
 
   # nixos-superbird's own kiosk gives the page a fake microphone. Homie needs
   # the real ones for voice search, so the browser is started here instead.
@@ -48,6 +73,7 @@ let
       --autoplay-policy=no-user-gesture-required \
       --use-fake-ui-for-media-stream \
       --alsa-input-device=default \
+      ${hubIsTrusted} \
       --disable-sync \
       --remote-debugging-port=9222 \
       --force-device-scale-factor=1.0 \
@@ -91,6 +117,25 @@ let
 in
 {
   options.homie = {
+    hubUrl = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "http://192.168.1.10:8380";
+      description = ''
+        Address of the Homie hub on the home network, with no trailing slash.
+        The panel waits for it at start-up and then shows the hub's pages.
+        Left unset, the panel runs from the copy of the pages built into it,
+        with pretend music.
+      '';
+    };
+
+    panelLabel = lib.mkOption {
+      type = lib.types.str;
+      default = "Panel";
+      example = "Kitchen panel";
+      description = "What this panel calls itself to the hub.";
+    };
+
     timeUrls = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -104,7 +149,7 @@ in
 
   config = {
     superbird.name = "Homie";
-    superbird.version = "v0.0.2";
+    superbird.version = "v0.0.3";
     superbird.description = "Homie panel firmware (proof of concept)";
 
     superbird.bluetooth.name = "Homie Panel";

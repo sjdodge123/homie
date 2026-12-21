@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=800, height=480, initial-scale=1, user-scalable=no">
+<title>Homie is looking for the hub</title>
+<style>
+  html, body, * { cursor: none; }
+  html, body { margin: 0; height: 100%; background: #14141c; color: #f2f2f2;
+    font: 20px/1.35 sans-serif; overflow: hidden; user-select: none; }
+  #wrap { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 36px; padding: 0 48px; }
+  canvas { image-rendering: pixelated; flex: none; }
+  h1 { font-size: 30px; font-weight: 600; margin: 0 0 8px; }
+  p { margin: 0 0 6px; color: #b7b7c6; }
+  #hint { color: #f0b860; min-height: 54px; }
+  #demo { color: #5dcaa5; visibility: hidden; }
+</style>
+</head>
+<body>
+<!-- The first page a panel shows when it has a hub to find. A panel on a
+     Bluetooth bridge needs a few seconds after switching on before the hub
+     is reachable; this page waits, then hands over to the hub's own page. -->
+<div id="wrap">
+  <canvas id="homie" width="0" height="0"></canvas>
+  <div>
+    <h1 id="title">Homie's waking up</h1>
+    <p id="line">Looking for the hub…</p>
+    <p id="hint"></p>
+    <p id="demo">Press the knob to try Homie without a hub.</p>
+  </div>
+</div>
+
+<script src="homie-config.js"></script>
+<script src="js/sprites.js" onerror="void 0"></script>
+<script src="js/characters.js" onerror="void 0"></script>
+<script>
+(function () {
+  'use strict';
+  var cfg = window.HOMIE_PANEL || {};
+  var hub = String(cfg.hub || '').replace(/\/+$/, '');
+  var label = cfg.label || 'Panel';
+  var started = Date.now();
+  var gone = false;
+
+  try {
+    var H = window.Homie;
+    H.sprites.create(document.getElementById('homie'), { character: H.characters.defaultId, scale: 6 }).play('idle');
+  } catch (e) { /* the words are enough */ }
+
+  function panelAddress() {
+    return hub + '/panel.html?label=' + encodeURIComponent(label);
+  }
+
+  function tryDemo() {
+    if (gone) return;
+    gone = true;
+    location.replace('panel.html?mock=1');
+  }
+
+  if (!hub) { tryDemo(); return; }
+
+  function look() {
+    if (gone) return;
+    // The hub is on another address, so its answer cannot be read from here.
+    // A request that completes at all means it is reachable, which is enough.
+    fetch(hub + '/homie/health', { mode: 'no-cors', cache: 'no-store' }).then(function () {
+      if (gone) return;
+      gone = true;
+      document.getElementById('line').textContent = 'Found it.';
+      location.replace(panelAddress());
+    }).catch(function () {
+      var waited = (Date.now() - started) / 1000;
+      if (waited > 20) {
+        document.getElementById('hint').textContent =
+          "Still looking. Is this panel's Bluetooth bridge switched on and nearby?";
+      }
+      if (waited > 45) document.getElementById('demo').style.visibility = 'visible';
+      setTimeout(look, waited > 60 ? 5000 : 2000);
+    });
+  }
+  look();
+
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && document.getElementById('demo').style.visibility === 'visible') tryDemo();
+  });
+})();
+</script>
+</body>
+</html>

@@ -2,9 +2,16 @@
 # ignores) and edit it. The firmware builds fine without a local.nix.
 { ... }:
 {
+  # Where the Homie hub lives on your home network. Leave this out and the
+  # panel runs from its built-in pages with pretend music.
+  homie.hubUrl = "http://192.168.1.10:8380";
+
+  # What this panel calls itself to the hub.
+  homie.panelLabel = "Kitchen panel";
+
   # Web addresses on your home network that the panel can read the time from.
   # Anything that answers plain HTTP works: the hub, a router page, a NAS.
   homie.timeUrls = [
-    "http://192.168.1.10:8123/"
+    "http://192.168.1.10:8380/homie/health"
   ];
 }

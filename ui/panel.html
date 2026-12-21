@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="homie-kiosk">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=800, height=480, initial-scale=1, user-scalable=no">
@@ -21,21 +21,38 @@
 <script src="js/art.js"></script>
 <script src="js/input.js"></script>
 <script src="js/mock-hub.js"></script>
+<script src="js/hub-client.js"></script>
+<script src="js/open-hub.js"></script>
 <script src="js/dance-styles.js"></script>
 <script src="js/homie.js"></script>
 <script src="js/panel.js"></script>
 <script>
-  // Swap createMockHouse for the real hub adapter when there is one.
+  // Served by the hub, this talks to the real music system; opened from a
+  // file, or with ?mock=1, it runs the pretend one (see js/open-hub.js).
   // The panel remembers which speaker it was tuned in to; a new panel starts
-  // on the tune-in screen.
+  // on the tune-in screen. panel.html?label=Hall%20panel names this panel to
+  // the hub.
+  var root = document.getElementById('panel');
   var saved = null;
   try { saved = localStorage.getItem('homie.zone'); } catch (e) { /* no storage */ }
-  var hub = Homie.createMockHouse().connect({ label: 'Panel', zone: saved });
-  hub.store.subscribe(function (s) {
-    try { localStorage.setItem('homie.zone', s.zone ? s.zone.id : ''); } catch (e) { /* no storage */ }
-  });
+  var named = /[?&]label=([^&]+)/.exec(location.search);
+  var label = 'Panel';
+  try { if (named) label = decodeURIComponent(named[1]).slice(0, 40); } catch (e) { /* keep the default */ }
+  // No pointer on a kiosk. On a desktop, add ?pointer=1 to get it back.
+  if (/[?&]pointer=1(&|$)/.test(location.search)) document.documentElement.classList.remove('homie-kiosk');
   Homie.sprites.motion.apply();
-  Homie.mountPanel(document.getElementById('panel'), hub);
+  Homie.openHub({ label: label, kind: 'panel', name: null, zone: saved || null, splash: root }, function (hub) {
+    var last = saved || '';
+    hub.store.subscribe(function (s) {
+      // Only what the hub has confirmed: a dropped connection must not make
+      // the panel forget its speaker.
+      var now = s.zone ? s.zone.id : '';
+      if (!s.connected || now === last) return;
+      last = now;
+      try { localStorage.setItem('homie.zone', now); } catch (e) { /* no storage */ }
+    });
+    Homie.mountPanel(root, hub);
+  });
 </script>
 </body>
 </html>

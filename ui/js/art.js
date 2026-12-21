@@ -1,8 +1,18 @@
 /*
- * Placeholder cover art, generated from a seed (the track id), so the
- * prototype ships no real album covers. Each cover is a 16x16 canvas that
- * CSS scales up with hard pixels. A real hub would supply image URLs
- * instead; views only call H.art(seed).
+ * Cover art.
+ *
+ *   H.art(seed)            a generated 16x16 pixel cover, as a canvas that CSS
+ *                          scales up with hard pixels. The prototype ships no
+ *                          real album covers; this is what the mock shows.
+ *   H.cover(track, opts)   the artwork for a track. The real hub may put a
+ *                          web address in track.image; when it does, the
+ *                          generated cover is shown first and swapped for the
+ *                          picture once it has loaded. A missing or broken
+ *                          picture leaves the generated cover in place.
+ *                          opts.photo false always gives the generated one,
+ *                          which is how the panel keeps its lists cheap.
+ *   H.tint(element, track) a border in the artwork's own colour, when the hub
+ *                          sent track.palette. Nothing changes otherwise.
  */
 (function (H) {
   'use strict';
@@ -91,5 +101,46 @@
       ctx.fillRect(10, 2, 4, 4);
     }
     return c;
+  };
+
+  /* Songs from one album share a cover, whatever their ids are. */
+  function seedFor(track) {
+    if (track.album) return (track.artist || '') + '|' + track.album;
+    return track.id != null ? String(track.id) : (track.title || 'homie');
+  }
+
+  H.cover = function (track, opts) {
+    track = track || {};
+    var drawn = H.art(seedFor(track));
+    if ((opts && opts.photo === false) || typeof track.image !== 'string' || !track.image) return drawn;
+
+    var img = new Image();
+    img.className = 'homie-art is-photo';
+    img.alt = '';
+    img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
+    img.draggable = false;
+    var settled = false;
+    img.onload = function () {
+      if (settled) return;
+      settled = true;
+      if (img.naturalWidth && drawn.parentNode) drawn.parentNode.replaceChild(img, drawn);
+    };
+    img.onerror = function () { settled = true; };
+    img.src = track.image;
+    // Already in the browser's cache: no need to show the stand-in first.
+    if (img.complete && img.naturalWidth) { settled = true; return img; }
+    return drawn;
+  };
+
+  function channel(v) { v = Math.round(Number(v)); return v >= 0 && v <= 255 ? v : null; }
+  function rgb(list) {
+    if (!Array.isArray(list) || list.length < 3) return '';
+    var r = channel(list[0]), g = channel(list[1]), b = channel(list[2]);
+    return r === null || g === null || b === null ? '' : 'rgb(' + r + ',' + g + ',' + b + ')';
+  }
+  H.tint = function (element, track) {
+    var p = track && track.image && track.palette;
+    element.style.borderColor = p ? (rgb(p.primary) || rgb(p.accent)) : '';
   };
 })(window.Homie = window.Homie || {});

@@ -6,8 +6,10 @@ next, and shows Homie himself, a little pixel-art robot who reacts to what
 the music and the guests are doing. Plain HTML, CSS and JavaScript. No build
 step, no framework, no web fonts, no image files.
 
-Nothing here talks to a real music system yet. A mock hub with invented songs
-feeds the screens so the look and feel can be settled first.
+The same pages run two ways. Served by the Homie hub they talk to the real
+music system through it. Opened from a file, or served by anything else, they
+run a mock hub with invented songs, which is how the look and feel were
+settled and how the demo still works. See "Real hub or mock" below.
 
 ## Open it
 
@@ -21,9 +23,12 @@ python3 -m http.server 8377 --bind 127.0.0.1
 | --- | --- |
 | `index.html` | The demo: the 800 by 480 panel in a frame, with a second screen beside it (a guest's phone, another panel, or the board at 1280 by 720 or 1024 by 600) and controls for every screen, mood and guest action. Both screens react together when they are tuned in to the same speaker. |
 | `characters.html` | The character takes side by side, idle and dancing, with every mood. |
-| `panel.html` | The bare panel and nothing else. This is the page a device would load. It starts on the tune-in screen and remembers the speaker. |
+| `panel.html` | The bare panel and nothing else. This is the page a device would load. It starts on the tune-in screen and remembers the speaker. `?label=Hall%20panel` names the panel to the hub. The mouse pointer is hidden; `?pointer=1` brings it back on a desktop. |
 | `phone.html` | The bare phone layout, portrait. `?name=Sam` sets whose phone it is. |
-| `board.html` | The bare big-screen board, filling the window. `?zone=kitchen` picks the speaker. |
+| `board.html` | The bare big-screen board, filling the window. `?zone=kitchen` picks the speaker; without it the board shows a speaker that is playing. The mouse pointer is hidden here too (`?pointer=1`). |
+
+`panel.html`, `phone.html` and `board.html` use the real hub when there is one
+and the mock otherwise. `index.html` always uses the mock.
 
 The character in use is Dot. Add `?character=gable` (or `hut`, `aerial`,
 `cottage`, `tin`) to any page to try another take. The default is one line
@@ -58,20 +63,113 @@ by touch.
 ## How it fits together
 
 ```
-mock-hub.js ──▶ store (state.js) ──▶ homie.js ──▶ sprites.js + characters.js
-  (or a real        one per screen     mood, dance style (dance-styles.js),
-   hub, later)              │          reaction, line, name tag
-                            ├──▶ panel.js   800 x 480, takes input (input.js)
-                            ├──▶ phone.js   portrait, touch only
+hub-client.js ─┐  (the real hub, over a WebSocket)
+               ├─▶ store (state.js) ──▶ homie.js ──▶ sprites.js + characters.js
+mock-hub.js ───┘    one per screen      mood, dance style (dance-styles.js),
+  (pretend)                 │           reaction, line, name tag
+       ▲                    ├──▶ panel.js   800 x 480, takes input (input.js)
+  open-hub.js picks         ├──▶ phone.js   portrait, touch only
                             └──▶ board.js   TVs and smart displays, display only
 ```
 
-Views never call the music system. Each screen holds one connection to the
-hub, reads one state object from it and calls a handful of commands on it. To
-connect a real hub, write an adapter that hands out connections of the same
-shape as `createMockHouse().connect()` (the commands are listed at the top of
-`js/mock-hub.js`) and change the one line in `panel.html`, `phone.html` and
-`board.html` that creates it. The views do not change.
+Views never call the music system. Each screen holds one connection to a
+hub, reads one state object from it and calls a handful of commands on it
+(listed at the top of `js/mock-hub.js`). The real client and the mock hand out
+objects of the same shape, so the views cannot tell which one they have.
+
+### Real hub or mock
+
+`js/open-hub.js` is the one place a page decides:
+
+- The **real hub** when the page came over http or https and
+  `GET /homie/health` answers `{"ok": true}`. The hub serves these pages
+  itself, so a page it served finds it on the same host.
+- The **mock** when the page was opened from a file, when that check fails or
+  takes more than a couple of seconds, or when the address has `?mock=1`.
+
+While the check is running, and until the hub has sent its first state, the
+page shows Homie waiting, so it is never blank and never flashes an empty
+layout. `<html data-homie-hub="hub">` (or `"mock"`) says which one a page ended
+up with. Served by a plain file server, the health check shows up as one 404
+in the browser console; that is expected.
+
+`js/hub-client.js` is the real client, `Homie.connectHub({ label, kind, name,
+zone })`. The contract is `hub/PROTOCOL.md`, and everything that knows what
+goes over the wire is in that one file:
+
+- **Clocks.** A panel has no clock battery and can be years out. The client
+  measures the difference between the hub's clock and its own with ping and
+  pong, keeps the measurement with the shortest round trip, and converts
+  `positionAt` and `event.at` before they reach the store, so everything else
+  keeps using `Date.now()`. It measures again every 30 seconds, and at once if
+  this screen's own clock is set while it is running.
+- **Reconnecting.** If the connection drops it tries again after about 1, 2,
+  4, 8 and then every 15 seconds, and straight away when the network comes
+  back or the page is brought to the front. Meanwhile `connected` is false,
+  the last state stays on screen and Homie says he cannot find the music.
+  Commands sent while disconnected do nothing and never throw. After
+  reconnecting it says hello again with the speaker the screen was tuned in
+  to. A connection that goes quiet (no pong in 10 seconds) is treated as
+  dropped.
+- **Messy data.** Whatever the hub sends is tidied into the shape in
+  `js/state.js`: missing artists, albums, genres and tempo become empty or
+  null, a song with no length gets `duration: 0`, queue rows get distinct ids.
+- **Refusals.** When the hub refuses a command and says why ("That speaker is
+  not available."), `hub.onNotice` passes the reason on and Homie says it.
+- **Answers that come later.** `enqueue` and `voicePick` cannot return the new
+  queue row as the mock does. They return `{ qid: null }` and the views point
+  the row out when its `added` event arrives.
+- **Voice search that is not there yet.** Until the hub can listen it answers
+  `voiceStart` with `voice.phase` `error` for a moment. An error that did not
+  follow listening is marked `voice.reason = 'unavailable'`, pinned to the
+  screen that asked and kept up for a few seconds, so the panel says "Voice
+  search is not set up yet" and Homie says he cannot hear yet, instead of
+  "nothing heard". If the hub sends `voice.reason` itself, that is used.
+
+### Live radio
+
+A track with `live: true` is a live stream such as a radio station. It has no
+length (`duration` is 0), and `position` and `positionAt` count from when the
+current song came on. For a live track every screen drops the progress bar and
+the time remaining and shows a "Live" marker with how long the song has been
+on; lists show "Live" where a length would go. `Homie.livePosition` does not
+clamp a live track, so Homie's dance stays phased from the count-up. In the
+mock, "Hum of the Fridge" is a live song (search for "radio").
+
+The now-playing area is redrawn whenever the id, title, artist, album or
+picture changes, so a station that keeps one id across songs still cannot
+leave an old title on screen.
+
+### Artwork
+
+The hub may add `image` and `palette` to a track. `image` is the artwork's
+address; from the real hub it is a path on the hub itself (`/homie/art/...`),
+which resolves against whatever host served the page. `H.cover` in
+`js/art.js` shows the generated pixel cover first and swaps in the picture
+once it has loaded; a missing or broken picture leaves the generated one. The
+panel shows one real picture at a time, the now-playing cover at 176 pixels,
+and keeps generated covers in its lists; the phone and the board use pictures
+in their lists too. No filters or shadows. When there is a palette, the
+artwork's frame takes its main colour and nothing else changes.
+
+### Trying the real client without a music system
+
+`dev/fake-hub.js` is a pretend hub: it serves this folder, answers
+`/homie/health` and speaks the protocol, with the mock's invented house behind
+it. It needs Node and nothing else.
+
+```bash
+node dev/fake-hub.js
+```
+
+Then open `http://127.0.0.1:8378/panel.html` (or `phone.html?name=Sam`, or
+`board.html`). It is awkward on purpose: its clock is about 400 days out,
+titles are long, genres and tempo are mostly missing, one song is live radio
+with no length, one picture is broken and one is slow, there are nineteen speakers on a panel
+(twenty on a phone) and most refuse to be tuned in to, and voice search is
+"not there yet". The switches at the top of the file change that while it
+runs, for example `/fake/drop` to cut every connection, `/fake/set?picks=0`,
+`/fake/set?queue=1` or `/fake/guest?do=add&name=Priya`.
 
 ### Speakers and tuning in
 
@@ -97,6 +195,9 @@ Documented in full at the top of `js/state.js`. In short:
   playback: 'playing',             // 'playing' | 'paused' | 'stopped'
   track: { id, title, artist, album, source, duration, bpm, genres },   // null when stopped
         // genres: optional list of free-text strings, e.g. ['indie rock']; may be missing or empty
+        // duration is 0 when there is no length; album and source may be ''
+        // live: true for live radio (no length; position counts from when the song came on)
+        // the real hub may add image (a path on the hub) and palette (colours from the artwork)
   position: 41, positionAt: 1766300000000,   // seconds, and when that was sampled
   bpm: 104,                        // tempo Homie dances to, or null
   volume: 45,                      // the level people set
@@ -106,6 +207,7 @@ Documented in full at the top of `js/state.js`. In short:
   picks: [ { id, title, note } ],  // things to start from when nothing is playing
   voice: { phase: 'off', text: '', results: [], owner, by },
         // phase: 'off' | 'listening' | 'thinking' | 'results' | 'error'
+        // reason: 'unavailable' with phase 'error' when voice search is not set up at all
   event: { seq, type, at, data }   // the latest thing that happened; data.by is who
 }
 ```
@@ -264,5 +366,6 @@ list. To add a mood, add an entry to `ANIMS` in `sprites.js`.
 ## Placeholders
 
 The speakers, songs, artists, guests, cover art (generated in `js/art.js`) and
-the voice recogniser (a script in `js/mock-hub.js`) are all invented. Nothing
-is specific to any one home.
+the voice recogniser (a script in `js/mock-hub.js`) are all invented, in the
+mock and in the pretend hub alike. Nothing is specific to any one home: the
+real client finds its hub on whatever host served the page.

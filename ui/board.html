@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="homie-kiosk">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -13,8 +13,10 @@
 </head>
 <body>
 <!-- The big-screen board, filling the window: the page a TV or smart display
-     would show. It runs its own mock house, so it is not in step with a panel
-     open in another tab; the demo in index.html shows screens sharing one. -->
+     would show. Served by the hub it is in step with every other screen on
+     the same speaker. Opened from a file it runs its own pretend house, so it
+     is not in step with a panel open in another tab; the demo in index.html
+     shows screens sharing one. -->
 <div id="board"></div>
 
 <script src="js/sprites.js"></script>
@@ -22,19 +24,36 @@
 <script src="js/state.js"></script>
 <script src="js/art.js"></script>
 <script src="js/mock-hub.js"></script>
+<script src="js/hub-client.js"></script>
+<script src="js/open-hub.js"></script>
 <script src="js/dance-styles.js"></script>
 <script src="js/homie.js"></script>
 <script src="js/board.js"></script>
 <script>
-  // Swap createMockHouse for the real hub adapter when there is one.
+  // Served by the hub, this talks to the real music system; opened from a
+  // file, or with ?mock=1, it runs the pretend one (see js/open-hub.js).
   // A board has no controls, so the speaker comes from the address:
-  // board.html?zone=kitchen. Without one it shows the first speaker.
-  var house = Homie.createMockHouse();
-  var asked = /[?&]zone=([\w-]+)/.exec(location.search);
-  var hub = house.connect({ label: 'Board', zone: house.zones[0].id });
-  if (asked) hub.tuneIn(asked[1], { quiet: true });
+  // board.html?zone=kitchen. Without one, or if that speaker is not on
+  // offer, it shows a speaker that is playing, or failing that the first.
+  var root = document.getElementById('board');
+  var asked = /[?&]zone=([^&]+)/.exec(location.search);
+  var zone = null;
+  try { if (asked) zone = decodeURIComponent(asked[1]); } catch (e) { /* no speaker asked for */ }
+  // No pointer on a kiosk. On a desktop, add ?pointer=1 to get it back.
+  if (/[?&]pointer=1(&|$)/.test(location.search)) document.documentElement.classList.remove('homie-kiosk');
   Homie.sprites.motion.apply();
-  Homie.mountBoard(document.getElementById('board'), hub);
+  Homie.openHub({ label: 'Board', kind: 'board', name: null, zone: zone, splash: root }, function (hub) {
+    var triedAt = 0;
+    function choose(s) {
+      if (s.zone || !s.connected || !s.zones.length || Date.now() - triedAt < 5000) return;
+      triedAt = Date.now();
+      var playing = s.zones.filter(function (z) { return z.playback === 'playing'; })[0];
+      hub.tuneIn((playing || s.zones[0]).id, { quiet: true });
+    }
+    hub.store.subscribe(choose);
+    Homie.mountBoard(root, hub);
+    choose(hub.store.get());
+  });
 </script>
 </body>
 </html>

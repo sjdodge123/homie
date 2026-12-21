@@ -53,6 +53,7 @@
       pickCursor: 0,     // highlighted tile on the idle screen
       zoneCursor: 0,     // highlighted speaker on the tune-in screen
       newQid: null,      // a just-added queue row to point out
+      awaitAdd: false,   // this panel asked for a song; its row is on the way
       holdStart: 0       // when preset 4 went down
     };
     var uiListeners = [];
@@ -128,7 +129,13 @@
     var times = el('div', 'hp-times');
     var tElapsed = el('span'), tLeft = el('span');
     times.appendChild(tElapsed); times.appendChild(tLeft);
-    progress.appendChild(bar); progress.appendChild(times);
+    // A live stream has no length: a marker and how long the song has been
+    // on take the place of the bar.
+    var liveRow = el('div', 'hp-live');
+    var liveOn = el('span');
+    liveRow.appendChild(el('b', null, 'Live'));
+    liveRow.appendChild(liveOn);
+    progress.appendChild(bar); progress.appendChild(times); progress.appendChild(liveRow);
     var transport = el('div', 'hp-transport');
     var bPrev = el('button', 'hp-btn'); bPrev.type = 'button'; bPrev.setAttribute('aria-label', 'Previous song');
     bPrev.appendChild(S.icon('prev', INK, 3));
@@ -319,7 +326,7 @@
         if (scr === 'now') hub.toggle();
         else if (scr === 'queue') chooseQueue(ui.cursor);
         else if (scr === 'zones') chooseZone(ui.zoneCursor);
-        else if (scr === 'idle') choosePick(ui.pickCursor);
+        else if (scr === 'idle') { if (s.picks.length) choosePick(ui.pickCursor); else hub.play(); }
         else if (scr === 'voice') {
           if (s.voice.phase === 'results') chooseResult(ui.resultCursor);
           else if (s.voice.phase === 'listening') hub.voiceStop();
@@ -389,8 +396,14 @@
       var item = hub.voicePick(index);
       if (!item) return;
       ui.screen = 'queue';
-      ui.newQid = item.qid;
-      ui.cursor = Math.max(0, store.get().queue.length - 1);
+      // The mock answers at once with the new row. The real hub answers
+      // later: the row is pointed out when its 'added' event arrives.
+      if (item.qid) pointOut(item.qid);
+      else ui.awaitAdd = true;
+    }
+    function pointOut(qid) {
+      ui.newQid = qid;
+      store.get().queue.forEach(function (t, i) { if (t.qid === qid) ui.cursor = i; });
       clearTimeout(newTimer);
       newTimer = setTimeout(function () { ui.newQid = null; render(); }, 6000);
     }
@@ -404,16 +417,20 @@
       return true;
     }
 
+    function dots(parts) { return parts.filter(Boolean).join(' \u00b7 '); }
+
     function trackRow(t, o) {
       var b = el('button', 'hp-row');
       b.type = 'button';
-      b.appendChild(H.art(t.id));
+      // Lists use the generated covers: one real picture on screen at a
+      // time (now playing) is all a slow panel should have to decode.
+      b.appendChild(H.cover(t, { photo: false }));
       var text = el('div', 'hp-row-text');
       text.appendChild(el('b', null, t.title));
-      text.appendChild(el('span', null, t.artist + (t.addedBy ? ' \u00b7 added by ' + t.addedBy : '')));
+      text.appendChild(el('span', null, dots([t.artist, t.addedBy ? 'added by ' + t.addedBy : ''])));
       b.appendChild(text);
       if (t.votes) b.appendChild(el('span', 'hp-row-votes', '\u25b2 ' + t.votes));
-      b.appendChild(el('span', 'hp-row-meta', H.clock(t.duration)));
+      b.appendChild(el('span', 'hp-row-meta', H.lengthLabel(t)));
       b.appendChild(el('span', 'hp-row-act', o.action));
       return b;
     }
@@ -429,13 +446,16 @@
     function renderNow(s) {
       var t = s.track;
       if (!t) return;
-      if (changed('now.track', t.id)) {
+      // Redrawn whenever anything about the song changes, not only its id,
+      // so the screen can never show one song while Homie talks about another.
+      if (changed('now.art', [t.id, t.image || '', t.title, t.artist, t.album].join('|'))) {
         clear(artBox);
-        artBox.appendChild(H.art(t.id));
-        setText(title, t.title);
-        setText(artist, t.artist);
-        setText(album, t.album || '');
+        artBox.appendChild(H.cover(t));
+        H.tint(artBox, t);
       }
+      setText(title, t.title || '');
+      setText(artist, t.artist || '');
+      setText(album, t.album || '');
       setText(chipZoneName, s.zone ? s.zone.name : '');
       setText(chipSource, t.source || '');
       chipSource.style.display = t.source ? '' : 'none';
@@ -454,18 +474,26 @@
 
     function renderProgress(s) {
       if (!s.track) return;
-      var p = H.livePosition(s), d = s.track.duration || 1;
-      var w = Math.round(p / d * 1000) / 10 + '%';
+      var t = s.track, p = H.livePosition(s), d = t.duration;
+      var timed = H.hasLength(t);
+      var mode = timed ? 'timed' : (t.live ? 'live' : 'open');
+      if (changed('now.mode', mode)) {
+        bar.style.display = timed ? '' : 'none';
+        times.style.display = t.live ? 'none' : '';
+        liveRow.style.display = t.live ? 'flex' : 'none';
+      }
+      if (t.live) { setText(liveOn, 'This song has been on for ' + H.clock(p)); return; }
+      var w = timed ? Math.round(Math.min(1, p / d) * 1000) / 10 + '%' : '0%';
       if (changed('now.bar', w)) barFill.style.width = w;
       setText(tElapsed, H.clock(p));
-      setText(tLeft, '-' + H.clock(d - p));
+      setText(tLeft, timed ? '-' + H.clock(d - p) : '');
     }
 
     function renderQueue(s) {
       var ids = s.queue.map(function (t) { return t.qid + ':' + (t.votes || 0); }).join(',');
       if (changed('queue.rows', ids)) {
         clear(qList);
-        if (!s.queue.length) qList.appendChild(el('div', 'hp-empty', 'Nothing queued. Hold search and ask for a song.'));
+        if (!s.queue.length) qList.appendChild(el('div', 'hp-empty', 'Nothing queued yet. Add a song from a phone, or hold search and ask for one.'));
         s.queue.forEach(function (t, i) {
           var row = trackRow(t, { action: 'Play now' });
           row.addEventListener('click', function (e) {
@@ -503,12 +531,13 @@
           searchText.appendChild(document.createTextNode(v.text));
         } else {
           searchText.className = 'hp-search-text is-placeholder';
-          searchText.appendChild(document.createTextNode(v.phase === 'error' ? 'Nothing heard' : 'Say a song, an artist or a mood'));
+          searchText.appendChild(document.createTextNode(v.phase !== 'error' ? 'Say a song, an artist or a mood'
+            : (v.reason === 'unavailable' ? 'Voice search is not set up yet' : 'Nothing heard')));
         }
         if (listening) searchText.appendChild(el('i', 'hp-caret'));
       }
 
-      var bodyKey = v.phase + '|' + v.results.map(function (t) { return t.id; }).join(',') + '|' + (listening ? s.volume + '>' + s.outputVolume : '');
+      var bodyKey = v.phase + '|' + (v.reason || '') + '|' + v.results.map(function (t) { return t.id; }).join(',') + '|' + (listening ? s.volume + '>' + s.outputVolume : '');
       if (changed('voice.body', bodyKey)) {
         clear(voiceBody);
         clearInterval(meterTimer);
@@ -547,6 +576,11 @@
           voiceBody.appendChild(tip);
         } else if (v.phase === 'thinking') {
           voiceBody.appendChild(el('div', 'hp-voice-tip', 'Looking through the music\u2026'));
+        } else if (v.phase === 'error' && v.reason === 'unavailable') {
+          var off = el('div', 'hp-voice-tip');
+          off.appendChild(el('b', null, "Homie can't hear yet."));
+          off.appendChild(document.createTextNode(' Voice search still needs setting up. Until then, anyone can add songs from their phone.'));
+          voiceBody.appendChild(off);
         } else if (v.phase === 'error') {
           var err = el('div', 'hp-voice-tip');
           err.appendChild(el('b', null, 'Hold the search button'));
@@ -584,8 +618,13 @@
 
     function renderZones(s) {
       var key = s.zones.map(function (z) { return z.id + z.playback + z.title + z.listeners; }).join('|') + '|' + (s.zone ? s.zone.id : '');
-      if (changed('zones.rows', key)) {
+      if (changed('zones.rows', key + '|' + s.connected)) {
         clear(zList);
+        if (!s.zones.length) {
+          zList.appendChild(el('div', 'hp-empty', s.connected
+            ? 'No speakers to show yet. Homie will list them here when the music system has some.'
+            : 'Looking for speakers\u2026'));
+        }
         s.zones.forEach(function (z, i) {
           var here = s.zone && s.zone.id === z.id;
           var b = el('button', 'hp-row hp-zone' + (here ? ' is-here' : ''));
@@ -595,8 +634,9 @@
           b.appendChild(ic);
           var text = el('div', 'hp-row-text');
           text.appendChild(el('b', null, z.name));
-          var doing = z.playback === 'playing' ? 'Playing ' + z.title : (z.playback === 'paused' ? 'Paused on ' + z.title : 'Quiet');
-          text.appendChild(el('span', null, z.kind + ' \u00b7 ' + doing));
+          var doing = z.playback === 'playing' ? (z.title ? 'Playing ' + z.title : 'Playing')
+            : (z.playback === 'paused' ? (z.title ? 'Paused on ' + z.title : 'Paused') : 'Quiet');
+          text.appendChild(el('span', null, dots([z.kind, doing])));
           b.appendChild(text);
           b.appendChild(el('span', 'hp-row-meta', here ? 'You are here' : (z.listeners ? z.listeners + ' tuned in' : '')));
           b.appendChild(el('span', 'hp-row-act', here ? 'Go back' : 'Tune in'));
@@ -608,13 +648,16 @@
           });
           zList.appendChild(b);
         });
-        setText(zMeta, s.zones.length + ' speakers');
         keys['zones.sel'] = null;
       }
       if (ui.zoneCursor >= s.zones.length) ui.zoneCursor = Math.max(0, s.zones.length - 1);
       if (changed('zones.sel', ui.zoneCursor)) {
         for (var i = 0; i < zList.children.length; i++) zList.children[i].classList.toggle('is-sel', i === ui.zoneCursor);
         keepInView(zList, ui.zoneCursor);
+        // Four rows fit. With more, say where the highlight is, because the
+        // list scrolls without a scroll bar.
+        var n = s.zones.length;
+        setText(zMeta, n > 4 ? (ui.zoneCursor + 1) + ' of ' + n : (n === 1 ? '1 speaker' : n + ' speakers'));
       }
     }
 
@@ -622,6 +665,9 @@
       setText(iHead.firstChild, 'Pick something for ' + (s.zone ? s.zone.name : 'this speaker'));
       if (changed('idle.picks', s.picks.map(function (p) { return p.id; }).join(','))) {
         clear(picksBox);
+        if (!s.picks.length) {
+          picksBox.appendChild(el('div', 'hp-empty', 'Nothing lined up yet. Press the knob to play, or add a song from a phone.'));
+        }
         s.picks.forEach(function (p, i) {
           var b = el('button', 'hp-pick');
           b.type = 'button';
@@ -635,8 +681,12 @@
         });
         keys['idle.sel'] = null;
       }
+      if (ui.pickCursor >= s.picks.length) ui.pickCursor = Math.max(0, s.picks.length - 1);
       if (changed('idle.sel', ui.pickCursor)) {
-        for (var i = 0; i < picksBox.children.length; i++) picksBox.children[i].classList.toggle('is-sel', i === ui.pickCursor);
+        for (var i = 0; i < picksBox.children.length; i++) {
+          if (picksBox.children[i].classList.contains('hp-pick')) picksBox.children[i].classList.toggle('is-sel', i === ui.pickCursor);
+        }
+        keepInView(picksBox, ui.pickCursor);
       }
     }
 
@@ -670,7 +720,8 @@
       listening: 'Say a song, an artist or a mood',
       thinking: 'Back to cancel',
       results: 'Turn to choose \u00b7 press to add \u00b7 back to cancel',
-      error: 'Hold search to try again \u00b7 back to leave'
+      error: 'Hold search to try again \u00b7 back to leave',
+      unavailable: 'Back to leave'
     };
 
     function render() {
@@ -703,7 +754,8 @@
       else renderIdle(s);
 
       renderVolume(s);
-      var hintKey = scr === 'voice' ? s.voice.phase : (scr === 'now' && s.playback === 'paused' ? 'nowPaused' : scr);
+      var hintKey = scr === 'voice' ? (s.voice.phase === 'error' && s.voice.reason === 'unavailable' ? 'unavailable' : s.voice.phase)
+        : (scr === 'now' && s.playback === 'paused' ? 'nowPaused' : scr);
       setText(hintText, HINTS[hintKey] || '');
     }
 
@@ -713,10 +765,15 @@
     var unsubscribe = store.subscribe(function (s, prev) {
       // A song this panel did not add: point it out if the list is showing.
       var e = s.event;
-      if (e && (!prev.event || prev.event.seq !== e.seq) && ((e.type === 'added' && e.data.by) || e.type === 'boost')) {
-        ui.newQid = e.data.qid;
-        clearTimeout(newTimer);
-        newTimer = setTimeout(function () { ui.newQid = null; render(); }, 6000);
+      if (e && (!prev.event || prev.event.seq !== e.seq)) {
+        if (e.type === 'added' && ui.awaitAdd && !e.data.by) {
+          ui.awaitAdd = false;
+          pointOut(e.data.qid);
+        } else if ((e.type === 'added' && e.data.by) || e.type === 'boost') {
+          ui.newQid = e.data.qid;
+          clearTimeout(newTimer);
+          newTimer = setTimeout(function () { ui.newQid = null; render(); }, 6000);
+        }
       }
       render();
     });

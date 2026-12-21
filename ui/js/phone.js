@@ -36,7 +36,7 @@
     var S = H.sprites;
     var store = hub.store;
     var homie = opts.companion || H.createCompanion(hub, { kind: 'phone' });
-    var ui = { sheet: false, tab: 'queue', query: '', results: null, searching: false, newQid: null };
+    var ui = { sheet: false, tab: 'queue', query: '', results: null, searching: false, newQid: null, awaitAdd: false };
     var keys = {};
     var newTimer = null, searchTimer = null;
 
@@ -72,7 +72,11 @@
     var title = el('b'), artist = el('span');
     var bar = el('div', 'hf-bar'), fill = el('i');
     bar.appendChild(fill);
-    info.appendChild(title); info.appendChild(artist); info.appendChild(bar);
+    // A live stream has no length: a marker takes the place of the bar.
+    var liveRow = el('div', 'hf-live'), liveOn = el('i');
+    liveRow.appendChild(el('em', null, 'Live'));
+    liveRow.appendChild(liveOn);
+    info.appendChild(title); info.appendChild(artist); info.appendChild(bar); info.appendChild(liveRow);
     now.appendChild(art); now.appendChild(info);
 
     var transport = el('div', 'hf-transport');
@@ -159,7 +163,10 @@
       var item = hub.enqueue(track);
       if (!item) return;
       ui.tab = 'queue';
+      // The mock answers at once with the new row; the real hub's row
+      // arrives a moment later with its 'added' event.
       ui.newQid = item.qid;
+      ui.awaitAdd = !item.qid;
       ui.query = '';
       ui.results = null;
       input.value = '';
@@ -176,9 +183,11 @@
       return true;
     }
 
+    function dots(parts) { return parts.filter(Boolean).join(' \u00b7 '); }
+
     function row(t, sub, action) {
       var r = el('div', 'hf-row');
-      r.appendChild(H.art(t.id));
+      r.appendChild(H.cover(t));
       var text = el('div', 'hf-row-text');
       text.appendChild(el('b', null, t.title));
       text.appendChild(el('span', null, sub));
@@ -188,8 +197,14 @@
     }
 
     function renderProgress(s) {
-      if (!s.track) { fill.style.width = '0'; return; }
-      fill.style.width = (Math.round(H.livePosition(s) / (s.track.duration || 1) * 1000) / 10) + '%';
+      var t = s.track, live = !!t && t.live === true;
+      var timed = H.hasLength(t);
+      if (changed('mode', live ? 'live' : (timed || !t ? 'timed' : 'open'))) {
+        bar.style.display = live || (t && !timed) ? 'none' : '';
+        liveRow.style.display = live ? 'flex' : 'none';
+      }
+      if (live) setText(liveOn, 'on for ' + H.clock(H.livePosition(s)));
+      fill.style.width = timed ? (Math.round(Math.min(1, H.livePosition(s) / t.duration) * 1000) / 10) + '%' : '0';
     }
 
     function render() {
@@ -203,8 +218,13 @@
       // Tune-in sheet
       sheet.classList.toggle('is-on', showSheet);
       sheetClose.classList.toggle('is-off', !tuned);
-      if (showSheet && changed('sheet', s.zones.map(function (z) { return z.id + z.playback + z.title + z.listeners; }).join('|') + '|' + (tuned ? s.zone.id : ''))) {
+      if (showSheet && changed('sheet', s.zones.map(function (z) { return z.id + z.playback + z.title + z.listeners; }).join('|') + '|' + (tuned ? s.zone.id : '') + '|' + s.connected)) {
         clear(sheetList);
+        if (!s.zones.length) {
+          sheetList.appendChild(el('div', 'hf-empty', s.connected
+            ? 'No speakers to show yet. They will appear here when the music system has some.'
+            : 'Looking for speakers\u2026'));
+        }
         s.zones.forEach(function (z) {
           var here = tuned && s.zone.id === z.id;
           var b = button('hf-row hf-zone-row' + (here ? ' is-here' : ''));
@@ -213,8 +233,8 @@
           b.appendChild(ic);
           var text = el('div', 'hf-row-text');
           text.appendChild(el('b', null, z.name));
-          var doing = z.playback === 'playing' ? 'Playing ' + z.title : (z.playback === 'paused' ? 'Paused' : 'Quiet');
-          text.appendChild(el('span', null, z.kind + ' \u00b7 ' + doing));
+          var doing = z.playback === 'playing' ? (z.title ? 'Playing ' + z.title : 'Playing') : (z.playback === 'paused' ? 'Paused' : 'Quiet');
+          text.appendChild(el('span', null, dots([z.kind, doing])));
           b.appendChild(text);
           b.appendChild(el('span', 'hf-pill', here ? 'Here' : 'Tune in'));
           b.addEventListener('click', function () {
@@ -230,12 +250,13 @@
       // Now playing
       var t = s.track;
       root.classList.toggle('is-paused', s.playback === 'paused');
-      if (changed('track', t ? t.id : '')) {
+      if (changed('track', t ? [t.id, t.image || '', t.title, t.artist, t.album].join('|') : '')) {
         clear(art);
-        if (t) art.appendChild(H.art(t.id));
+        if (t) art.appendChild(H.cover(t));
+        H.tint(art, t);
       }
       setText(title, t ? t.title : 'Nothing playing');
-      setText(artist, t ? t.artist : 'Press play, or add a song to wake Homie up.');
+      setText(artist, t ? (t.artist || '') : 'Press play, or add a song to wake Homie up.');
       renderProgress(s);
       if (changed('play', s.playback)) {
         clear(bPlay);
@@ -272,7 +293,7 @@
           b.appendChild(el('span', null, String(q.votes || 0)));
           if (q.votes) b.classList.add('is-voted');
           b.addEventListener('click', function () { hub.boost(i); });
-          var r = row(q, q.artist + (q.addedBy ? ' \u00b7 ' + q.addedBy : ''), b);
+          var r = row(q, dots([q.artist, q.addedBy]), b);
           if (q.qid === ui.newQid) r.classList.add('is-new');
           queueList.appendChild(r);
         });
@@ -290,7 +311,7 @@
             var b = button('hf-pill is-solid', 'Add ' + t.title);
             b.textContent = 'Add';
             b.addEventListener('click', function () { addSong(t); });
-            results.appendChild(row(t, t.artist, b));
+            results.appendChild(row(t, dots([t.artist, t.album]), b));
           });
         }
       }
@@ -299,12 +320,16 @@
 
     var unsubscribe = store.subscribe(function (s, prev) {
       var e = s.event;
+      var mine = false;
       if (e && (!prev.event || prev.event.seq !== e.seq) && (e.type === 'added' || e.type === 'boost')) {
         ui.newQid = e.data.qid;
+        mine = e.type === 'added' && ui.awaitAdd;
+        if (mine) ui.awaitAdd = false;
         clearTimeout(newTimer);
         newTimer = setTimeout(function () { ui.newQid = null; render(); }, 6000);
       }
       render();
+      if (mine) queueList.scrollTop = queueList.scrollHeight; // show the song this phone just added
     });
     var timer = setInterval(function () { renderProgress(store.get()); }, 1000);
     render();

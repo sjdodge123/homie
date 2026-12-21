@@ -52,7 +52,12 @@
     var times = el('div', 'hb-times');
     var tA = el('span'), tB = el('span');
     times.appendChild(tA); times.appendChild(tB);
-    progress.appendChild(bar); progress.appendChild(times);
+    // A live stream has no length: a marker takes the place of the bar.
+    var liveRow = el('div', 'hb-live');
+    var liveOn = el('span');
+    liveRow.appendChild(el('b', null, 'LIVE'));
+    liveRow.appendChild(liveOn);
+    progress.appendChild(bar); progress.appendChild(times); progress.appendChild(liveRow);
     now.appendChild(nowLabel); now.appendChild(nowRow); now.appendChild(progress);
 
     var next = el('div', 'hb-next');
@@ -105,11 +110,18 @@
     }
 
     function renderProgress(s) {
-      if (!s.track) { fill.style.width = '0'; setText(tA, ''); setText(tB, ''); return; }
-      var p = H.livePosition(s), d = s.track.duration || 1;
-      fill.style.width = (Math.round(p / d * 1000) / 10) + '%';
+      var t = s.track, live = !!t && t.live === true, timed = H.hasLength(t);
+      if (changed('mode', live ? 'live' : (timed || !t ? 'timed' : 'open'))) {
+        bar.style.display = live || (t && !timed) ? 'none' : '';
+        times.style.display = live ? 'none' : '';
+        liveRow.style.display = live ? 'flex' : 'none';
+      }
+      if (!t) { fill.style.width = '0'; setText(tA, ''); setText(tB, ''); return; }
+      var p = H.livePosition(s), d = t.duration;
+      if (live) { setText(liveOn, 'This song has been on for ' + H.clock(p)); return; }
+      fill.style.width = timed ? (Math.round(Math.min(1, p / d) * 1000) / 10) + '%' : '0';
       setText(tA, H.clock(p));
-      setText(tB, '-' + H.clock(d - p));
+      setText(tB, timed ? '-' + H.clock(d - p) : '');
     }
 
     function render() {
@@ -119,14 +131,15 @@
       root.classList.toggle('is-stopped', s.playback === 'stopped');
       root.classList.toggle('is-ducked', s.ducked);
 
-      if (changed('track', t ? t.id : '')) {
+      if (changed('track', t ? [t.id, t.image || '', t.title, t.artist, t.album].join('|') : '')) {
         clear(artBox);
-        if (t) artBox.appendChild(H.art(t.id));
+        if (t) artBox.appendChild(H.cover(t));
+        H.tint(artBox, t);
       }
       var where = s.zone ? ' \u00b7 ' + s.zone.name.toUpperCase() : '';
       setText(nowLabel, (t ? 'NOW PLAYING' : 'NOTHING PLAYING') + where);
       setText(title, t ? t.title : 'Quiet for now');
-      setText(artist, t ? t.artist : 'Pick something on a panel or a phone.');
+      setText(artist, t ? (t.artist || '') : 'Pick something on a panel or a phone.');
       setText(source, t ? [t.source, t.album].filter(Boolean).join(' \u00b7 ') : '');
       setText(stateChip, s.playback === 'paused' ? 'Paused' : 'Stopped');
       stateChip.style.visibility = s.playback === 'paused' ? 'visible' : 'hidden';
@@ -136,13 +149,13 @@
         clear(rows);
         s.queue.slice(0, MAX_ROWS).forEach(function (q) {
           var r = el('div', 'hb-row' + (q.qid === newQid ? ' is-new' : ''));
-          r.appendChild(H.art(q.id));
+          r.appendChild(H.cover(q));
           var text = el('div', 'hb-row-text');
           text.appendChild(el('b', null, q.title));
-          text.appendChild(el('span', null, q.artist + (q.addedBy ? ' \u00b7 added by ' + q.addedBy : '')));
+          text.appendChild(el('span', null, [q.artist, q.addedBy ? 'added by ' + q.addedBy : ''].filter(Boolean).join(' \u00b7 ')));
           r.appendChild(text);
           if (q.votes) r.appendChild(el('span', 'hb-row-votes', '\u25b2 ' + q.votes));
-          r.appendChild(el('span', 'hb-row-meta', H.clock(q.duration)));
+          r.appendChild(el('span', 'hb-row-meta', H.lengthLabel(q)));
           rows.appendChild(r);
         });
         if (!s.queue.length) rows.appendChild(el('div', 'hb-more', 'Nothing queued yet.'));

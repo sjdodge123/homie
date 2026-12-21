@@ -32,3 +32,7 @@ recordings/
 # Per-home firmware settings and the staged copy of ui/ used by the build.
 firmware/local.nix
 firmware/panel-ui/
+
+# Hub data (accounts, tokens, caches).
+hub/data/
+hub/.env

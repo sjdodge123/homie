@@ -22,19 +22,22 @@
 <script src="js/state.js"></script>
 <script src="js/art.js"></script>
 <script src="js/mock-hub.js"></script>
+<script src="js/hub-client.js"></script>
+<script src="js/open-hub.js"></script>
 <script src="js/dance-styles.js"></script>
 <script src="js/homie.js"></script>
 <script src="js/phone.js"></script>
 <script>
-  // Swap createMockHouse for the real hub adapter when there is one.
+  // Served by the hub, this talks to the real music system; opened from a
+  // file, or with ?mock=1, it runs the pretend one (see js/open-hub.js).
+  var root = document.getElementById('phone');
   var named = /[?&]name=([^&]+)/.exec(location.search);
-  var hub = Homie.createMockHouse().connect({
-    label: 'Phone',
-    guest: named ? decodeURIComponent(named[1]).slice(0, 20) : 'Guest',
-    phone: true
-  });
+  var guest = 'Guest';
+  try { if (named) guest = decodeURIComponent(named[1]).slice(0, 20) || 'Guest'; } catch (e) { /* keep the default */ }
   Homie.sprites.motion.apply();
-  Homie.mountPhone(document.getElementById('phone'), hub);
+  Homie.openHub({ label: 'Phone', kind: 'phone', name: guest, zone: null, splash: root }, function (hub) {
+    Homie.mountPhone(root, hub);
+  });
 </script>
 </body>
 </html>

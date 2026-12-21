@@ -11,8 +11,8 @@
  *   var house = H.createMockHouse();
  *   var hub = house.connect({ label: 'Hall panel', guest: null, zone: 'downstairs' });
  *
- * A real hub adapter replaces this file. It must hand each screen an object
- * of the same shape:
+ * The real hub client (hub-client.js) hands each screen an object of the
+ * same shape, so the views cannot tell which one they have:
  *
  *   hub.id                         this connection's id (matches state.me.id)
  *   hub.store                      a store from state.js, kept up to date
@@ -31,6 +31,10 @@
  *   hub.voiceCancel()              leave voice search
  *   hub.voicePick(index)           queue one of the voice results
  *
+ * enqueue and voicePick return the new queue row here. The real hub answers
+ * later, so there they return { qid: null } and the row arrives with its
+ * 'added' event; they return null when nothing could be added.
+ *
  * Anything a named guest does is stamped with their name in the event, so
  * Homie can say who did it. Extras that only the demo uses are marked
  * "demo only".
@@ -48,7 +52,8 @@
     { id: 't05', title: 'Stairwell Disco', artist: 'Velvet Hallway', album: 'Mind the Step', source: 'Streaming', duration: 228, bpm: 120, tags: 'dance party disco upbeat', genres: ['nu-disco', 'dance'] },
     { id: 't06', title: 'Slow Toaster', artist: 'Crumb and Butter', album: 'Setting Four', source: 'Streaming', duration: 242, bpm: 68, tags: 'slow morning calm sunday', genres: ['lo-fi beats', 'chillhop'] },
     { id: 't07', title: 'Cardigan Weather', artist: 'June Pemberly', album: 'Draught Excluder', source: 'Library', duration: 199, bpm: 88, tags: 'cosy calm autumn', genres: ['Indie Folk', 'Singer-Songwriter'] },
-    { id: 't08', title: 'Hum of the Fridge', artist: 'Appliance Choir', album: 'Standby', source: 'Radio', duration: 305, bpm: 80, tags: 'ambient calm slow night', genres: ['ambient', 'drone'] },
+    // A song heard on a radio station: live, so it has no length.
+    { id: 't08', title: 'Hum of the Fridge', artist: 'Appliance Choir', album: 'Standby', source: 'Radio', duration: 0, live: true, bpm: 80, tags: 'ambient calm slow night radio live', genres: ['ambient', 'drone'] },
     { id: 't09', title: 'Moth at the Window', artist: 'Lamplight Union', album: 'Leave the Hall Light On', source: 'Library', duration: 233, bpm: 92, tags: 'night calm', genres: ['smooth jazz'] },
     { id: 't10', title: 'Sofa Fort Anthem', artist: 'The Cushion Kings', album: 'No Grown-ups', source: 'Streaming', duration: 176, bpm: 138, tags: 'kids party upbeat', genres: ["children's music", 'kids'] },
     { id: 't11', title: 'Doormat Waltz', artist: 'Welcome Home Trio', album: 'Wipe Your Feet', source: 'Line in', duration: 208, bpm: 90, tags: 'waltz cosy', genres: ['classical', 'waltz'] },
@@ -75,6 +80,7 @@
     { id: 'p4', title: 'Everything', note: 'The whole library, shuffled', tag: '' }
   ];
 
+  var LIVE_SONG_SECONDS = 150; // how long a live song stays on in the mock
   var GUESTS = ['Sam', 'Priya', 'Jo', 'Alex', 'Mina', 'Theo'];
   var PHRASES = ['stairwell disco', 'something by the cushion kings', 'slow songs for sunday', 'kettle on'];
   var STOP_WORDS = { something: 1, by: 1, the: 1, songs: 1, song: 1, 'for': 1, play: 1, some: 1, a: 1, and: 1, of: 1, on: 1, at: 1 };
@@ -421,7 +427,9 @@
     setInterval(function () {
       zones.forEach(function (z) {
         var s = z.s;
-        if (s.playback !== 'playing' || !s.track || H.livePosition(s) < s.track.duration) return;
+        // A live song has no length; the pretend station moves on after a while.
+        var length = H.hasLength(s.track) ? s.track.duration : LIVE_SONG_SECONDS;
+        if (s.playback !== 'playing' || !s.track || H.livePosition(s) < length) return;
         var queue = topUp(s.queue.slice(), s.track);
         var first = queue.shift();
         z.history.push(s.track);

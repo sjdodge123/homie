@@ -1,0 +1,62 @@
+# The music engine behind Homie: Music Assistant.
+#
+# Start it with `docker compose up -d` from this folder, then open
+# http://YOUR_SERVER_IP:8095 to create an account and sign in to your
+# streaming services.
+services:
+  music-assistant:
+    image: ghcr.io/music-assistant/server:latest
+    container_name: music-assistant
+    restart: unless-stopped
+    # Host networking is required so the server can discover and stream to
+    # Chromecast, AirPlay and other players on the home network.
+    network_mode: host
+    volumes:
+      # Create this folder before the first start. Some NAS systems, Synology
+      # among them, refuse to create a missing folder and the container then
+      # never appears.
+      - ${HOMIE_DATA_DIR:-./data}/music-assistant:/data
+    environment:
+      - LOG_LEVEL=info
+
+  # The Homie hub: translates between Music Assistant and Homie's screens and
+  # serves the pages in ui/. Open http://YOUR_SERVER_IP:8380 on any screen.
+  homie-hub:
+    build:
+      context: ..
+      dockerfile: hub/Dockerfile
+    container_name: homie-hub
+    restart: unless-stopped
+    # Shares the server's network so it can reach Music Assistant locally.
+    network_mode: host
+    environment:
+      - MA_URL=http://127.0.0.1:8095
+      # A long-lived access token created in Music Assistant. Put it in a
+      # .env file beside this one (ignored by git), never in this file.
+      - MA_TOKEN=${MA_TOKEN:?Create a token in Music Assistant and set MA_TOKEN}
+      - HOMIE_PORT=8380
+      # Speakers not to offer, by name, separated by commas.
+      - HOMIE_HIDE=${HOMIE_HIDE:-}
+
+  # Optional: only needed for the YouTube Music source. Google requires a
+  # "proof of origin" token before anything plays, and this generates them.
+  # Music Assistant's YouTube Music setup points at it by default.
+  yt-po-token:
+    image: brainicism/bgutil-ytdlp-pot-provider:latest
+    container_name: yt-po-token
+    restart: unless-stopped
+    init: true
+    ports:
+      # Reachable from this server only.
+      - "127.0.0.1:4416:4416"
+
+# If port 8095 is already taken on your server, Music Assistant stops at
+# startup with "address already in use" and has no setting you can reach to
+# change it. Stop the container, add this to the "core" section of
+# data/music-assistant/settings.json, and start it again:
+#
+#   "webserver": {
+#     "values": { "bind_port": 8195 },
+#     "domain": "webserver",
+#     "last_error": null
+#   }

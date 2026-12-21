@@ -35,6 +35,35 @@
   display: block;
 }
 
+/* Real artwork from the hub: an ordinary picture, scaled smoothly and
+   cropped square. No filters, no shadows. */
+.homie-art.is-photo {
+  image-rendering: auto;
+  object-fit: cover;
+  background: var(--bg-3);
+}
+
+/* A kiosk has no mouse, but its knob arrives as a wheel event and the
+   browser draws a pointer for it. panel.html and board.html put this class
+   on <html>; the phone page and the demo do not, because there a mouse is
+   how you test. */
+.homie-kiosk, .homie-kiosk * { cursor: none !important; }
+
+/* Homie waiting while a page finds out which hub it is talking to. */
+.homie-wait {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  width: 100%;
+  height: 100vh;
+  background: var(--bg);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 16px;
+}
+
 /* ======================================================================
    Panel: exactly 800 x 480
    ====================================================================== */
@@ -176,6 +205,8 @@
   font-weight: 600;
   overflow-wrap: break-word;
   word-wrap: break-word;
+  max-height: 108px;   /* five lines; the name tag sits just below */
+  overflow: hidden;
 }
 .hp-bubble::after {
   content: "";
@@ -283,6 +314,8 @@
   vertical-align: top;
 }
 .hp-chips { display: flex; gap: 6px; align-items: center; height: 34px; }
+.hp-chips .hp-chip { flex: 0 1 auto; min-width: 0; }
+.hp-chips .hp-chip.is-gold { flex: 0 0 auto; }
 .hp-chip-zone {
   display: inline-flex !important;
   align-items: center;
@@ -305,11 +338,20 @@
   font-weight: 700;
   max-height: 68px;
   overflow: hidden;
+  /* Two lines, then an ellipsis. A title with no spaces still breaks. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
 }
 .hp-artist { font-size: 21px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hp-album { margin-top: 4px; font-size: 15px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-.hp-progress { margin-top: 18px; }
+.hp-progress { margin-top: 18px; height: 34px; }
+/* Live radio: no bar and no time left, just a marker and a count up. */
+.hp-live { display: none; align-items: center; gap: 10px; height: 34px; font-family: var(--mono); font-size: 14px; color: var(--ink-2); }
+.hp-live b { padding: 3px 8px; background: var(--coral); color: #2a0f0a; font-family: var(--font); font-size: 13px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
 .hp-bar { height: 10px; background: var(--bg-3); }
 .hp-bar i { display: block; height: 10px; width: 0; background: var(--teal); }
 .hp-paused .hp-bar i { background: var(--ink-3); }
@@ -444,7 +486,16 @@
 .hp-voice .hp-list { height: 232px; }
 
 /* ---- Idle: nothing playing -------------------------------------------- */
-.hp-picks { display: flex; flex-wrap: wrap; gap: 10px; }
+/* Two rows of two fit. More than that scroll, following the highlight. */
+.hp-picks {
+  display: flex; flex-wrap: wrap; gap: 10px; align-content: flex-start;
+  max-height: 186px;
+  overflow-y: auto; overflow-x: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.hp-picks::-webkit-scrollbar { display: none; }
+.hp-picks .hp-empty { flex: 1 1 100%; padding: 20px 8px; }
 .hp-pick {
   width: 257px;
   height: 88px;
@@ -457,8 +508,9 @@
 }
 .hp-pick.is-sel { border-color: var(--teal) !important; background: var(--bg-3) !important; }
 .hp-pick .homie-art { flex: 0 0 64px; width: 64px; height: 64px; }
-.hp-pick b { display: block; font-size: 18px; font-weight: 700; }
-.hp-pick span { display: block; font-size: 14px; color: var(--ink-2); }
+.hp-pick > div { flex: 1 1 auto; min-width: 0; }
+.hp-pick b { display: block; font-size: 18px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hp-pick span { display: block; font-size: 14px; line-height: 18px; max-height: 36px; overflow: hidden; color: var(--ink-2); }
 .hp-howto { display: flex; gap: 10px; margin-top: 14px; }
 .hp-how {
   flex: 1 1 0;
@@ -498,7 +550,7 @@
 .hb-art { flex: 0 0 auto; width: 34em; height: 34em; border: 0.4em solid var(--line); background: var(--bg-3); }
 .hb-art .homie-art { width: 100%; height: 100%; }
 .hb-info { flex: 1 1 auto; min-width: 0; }
-.hb-title { font-size: 6.2em; font-weight: 700; line-height: 1.05; max-height: 3.2em; overflow: hidden; }
+.hb-title { font-size: 6.2em; font-weight: 700; line-height: 1.05; max-height: 3.2em; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow-wrap: break-word; word-wrap: break-word; }
 .hb-artist { font-size: 3.6em; margin-top: 0.35em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hb-source { font-size: 2.2em; color: var(--ink-2); margin-top: 0.7em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hb-state { display: inline-block; font-size: 2em; margin-top: 0.9em; padding: 0.2em 0.6em; border: 0.15em solid var(--gold); color: var(--gold); font-weight: 700; visibility: hidden; }
@@ -509,6 +561,9 @@
 .hb-bar { height: 1.4em; background: var(--bg-3); }
 .hb-bar i { display: block; height: 100%; width: 0; background: var(--teal); }
 .hb.is-paused .hb-bar i { background: var(--ink-3); }
+.hb-live { display: none; align-items: center; gap: 1.2em; height: 4.5em; color: var(--ink-2); }
+.hb-live b { padding: 0.2em 0.6em; background: var(--coral); color: #2a0f0a; font-size: 2.2em; font-weight: 700; letter-spacing: 0.08em; }
+.hb-live span { font-family: var(--mono); font-size: 2.2em; }
 .hb-times { display: flex; justify-content: space-between; margin-top: 0.4em; font-family: var(--mono); font-size: 2.2em; color: var(--ink-2); }
 
 .hb-next { flex: 0 0 52em; min-width: 0; display: flex; flex-direction: column; }
@@ -567,7 +622,7 @@
 .hf-head { flex: 0 0 52px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 12px; background: var(--bg-2); border-bottom: 2px solid var(--line); }
 .hf-zone { display: flex !important; align-items: center; gap: 8px; height: 40px; padding: 0 12px !important; border: 2px solid var(--teal-dim) !important; color: var(--teal) !important; font-weight: 700; min-width: 0; }
 .hf-zone span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hf-me { flex: 0 0 auto; color: var(--ink-2); font-size: 14px; }
+.hf-me { flex: 0 1 auto; min-width: 0; max-width: 40%; color: var(--ink-2); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .hf-stage { flex: 0 0 124px; display: flex; align-items: flex-end; gap: 6px; padding: 0 12px 0 6px; background: var(--bg-2); border-bottom: 2px solid var(--line); }
 .hf-stage .homie-sprite { flex: 0 0 auto; }
@@ -583,6 +638,9 @@
 .hf-info b { display: block; font-size: 19px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hf-info span { display: block; font-size: 15px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hf-bar { height: 6px; margin-top: 10px; background: var(--bg-3); }
+.hf-live { display: none; align-items: center; gap: 8px; height: 16px; margin-top: 4px; }
+.hf-live em { padding: 1px 6px; background: var(--coral); color: #2a0f0a; font-style: normal; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+.hf-live i { font-style: normal; font-family: var(--mono); font-size: 12px; color: var(--ink-2); }
 .hf-bar i { display: block; height: 6px; width: 0; background: var(--teal); }
 .hf.is-paused .hf-bar i { background: var(--ink-3); }
 

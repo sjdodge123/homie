@@ -77,7 +77,11 @@ accounts live in local config files that are ignored by git.
 - [x] Let the panel's browser hear the real microphones
 - [x] Show the Homie panel prototype on a Car Thing
 - [ ] Run a panel from a wall charger with no computer attached
-- [ ] Hub with a shared queue on Chromecast groups
+- [x] Hub service reading real speakers, queues and search from Music
+      Assistant (tested read-only against a live system)
+- [x] Screens controlling real music through the hub (volume, live radio
+      and a normal song's track bar confirmed on a Car Thing)
+- [x] Panel finds the hub by itself after a restart
 - [ ] Capture receiver audio and play it on other groups
 
 ### What the panel looks like to a web page
