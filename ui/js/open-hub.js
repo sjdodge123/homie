@@ -4,6 +4,8 @@
  *   H.openHub({ label: 'Panel', kind: 'panel', name: null, zone: null, splash: element },
  *             function (hub, source) { H.mountPanel(element, hub); });
  *
+ * A Car Thing also passes panel, the id that says which panel it is.
+ *
  * The real hub (hub-client.js) is used when the page came over http or https
  * and GET /homie/health answers { "ok": true }: the hub serves these pages
  * itself, so a page it served finds it on the same host.
@@ -71,7 +73,10 @@
     var zone = opts.zone || null;
     // A board has no way to choose, so the pretend house gives it a speaker.
     if (!zone && opts.kind === 'board') zone = house.zones[0].id;
-    return house.connect({ label: opts.label, guest: opts.name || null, phone: opts.kind === 'phone', zone: zone });
+    return house.connect({
+      label: opts.label, guest: opts.name || null, phone: opts.kind === 'phone', zone: zone,
+      panel: opts.kind === 'panel' ? opts.panel : null
+    });
   }
 
   H.openHub = function (opts, ready) {
@@ -90,6 +95,7 @@
       if (!ok) { go(mock(opts), 'mock'); return; }
       var hub = H.connectHub({
         label: opts.label, kind: opts.kind, name: opts.name || null, zone: opts.zone || null,
+        panel: opts.panel || null,
         voice: health.voice === false ? false : undefined   // the hub has no speech-to-text to use
       });
       var waiting = true;
