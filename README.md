@@ -1,15 +1,29 @@
 # Homie
 
-Homie turns discontinued Spotify Car Things into shared music control panels
-for your home. Put a few around the house and every one of them, plus your
-phone, shows and controls the same live queue on your speakers.
+Homie gives discontinued Spotify Car Things a second life as shared music
+control panels for your home. Put a few around the house and every one of
+them, plus any phone, laptop or TV, shows and controls the same live queue on
+your speakers. It is self-hosted: a small hub in a Docker container sits in
+front of [Music Assistant](https://www.music-assistant.io/), so it plays the
+services you already stream on the speakers you already have, and a panel
+talks to nothing but your own hub.
 
-Homie is also the little pixel-art robot who lives on the screen. He dances
-when music plays, naps when it stops, and listens when you ask him to find a
-song.
+Why you might want it: a Car Thing is a good little screen with a big knob
+that would otherwise sit in a drawer, and a music system is more fun when
+anyone in the room can walk up and use it. Homie is also the little
+pixel-art robot who lives on the screen. He dances when music plays, naps
+when it stops, listens when you ask him to find a song, and reacts when a
+guest adds one, so people see that what they did landed.
 
 > **Status: early proof of concept.** Nothing here is ready to install yet.
-> The pieces below are being proven one at a time.
+> The pieces below are being proven one at a time, and so far in one home.
+> Setting it up takes a terminal, Docker and a Mac, and can leave a Car Thing
+> unusable. Setting up a Car Thing from a browser does not work yet.
+
+**[Website](https://sjdodge123.github.io/homie/)** ·
+**[Setup guide](docs/guide/README.md)** ·
+**[Try it with no hardware](docs/guide/demo.md)** ·
+**[What has been proven](#proofs-of-concept)**
 
 ## The idea
 
@@ -63,9 +77,77 @@ campfire.
 Nothing about any particular home is built in. Addresses, device names and
 accounts live in local config files that are ignored by git.
 
+### What is in this repository
+
+| Folder | What it holds |
+|---|---|
+| `hub/` | The hub, in Python, and `compose.yaml`, which runs it beside Music Assistant. `PROTOCOL.md` is how a screen talks to it. `web/` is an https front for it. |
+| `ui/` | The pages the hub serves: the panel, the phone remote, the board for a TV, the desktop page, and a demo that runs on pretend music with no hub. |
+| `firmware/` | The panel firmware, built on nixos-superbird. |
+| `scripts/` | Build the firmware, back up and flash a Car Thing, push or publish an update. |
+| `bridge/` | A service that makes a Linux box a Bluetooth bridge for panels. |
+| `capture/` | A small proof for sending a receiver's audio to other speakers. |
+| `docs/` | The public site, and the setup guide in `docs/guide/`. |
+
+## Getting started
+
+This is the short path. Each step has a page in the
+[setup guide](docs/guide/README.md) with the detail and with what has and has
+not been proven. Read [Risks](#risks) before step 3.
+
+1. **Try it with no hardware.** Open `ui/index.html` in a browser. The demo
+   runs the real pages on pretend music.
+   [More ways to try it](docs/guide/demo.md).
+2. **Start the hub.** On an always-on Linux server or NAS with Docker:
+
+   ```bash
+   cd hub
+   mkdir -p data/music-assistant data/firmware
+   MA_TOKEN=not-yet docker compose up -d music-assistant
+   ```
+
+   Open `http://YOUR_SERVER_IP:8095`, set up Music Assistant and create a
+   long-lived access token. Put `MA_TOKEN=<the token>` in `hub/.env`, then:
+
+   ```bash
+   docker compose up -d
+   ```
+
+   Open `http://YOUR_SERVER_IP:8380` on a phone or a laptop. You can stop
+   here and have a shared queue with no Car Thing at all.
+   [Start the hub](docs/guide/hub.md),
+   [Open the hub](docs/guide/open-the-hub.md).
+3. **Prepare a Car Thing.** On a Mac, with a direct USB-C to USB-C data
+   cable:
+
+   ```bash
+   ./scripts/setup-flash-tools.sh
+   cp firmware/local.example.nix firmware/local.nix   # then put your hub's address in it
+   ./scripts/build-firmware.sh
+   ./scripts/flash-panel.sh kitchen                   # hold buttons 1 and 4 while plugging in
+   ```
+
+   The hub's address is built into the firmware, so every home builds its
+   own. [Prepare a Car Thing](docs/guide/prepare-a-car-thing.md).
+4. **Pair it to a bridge.** A new panel shows "Pair this panel". Pair it
+   from an Android phone with Bluetooth tethering, or from a Linux box
+   running `bridge/homie-bt-nap.service`.
+   [Pair it to a bridge](docs/guide/pair-a-bridge.md).
+5. **Update it later.** Changes to the pages reach panels when the hub is
+   rebuilt. Changes to the firmware go by cable with
+   `scripts/push-firmware.sh`, or from the hub as described under
+   [Updating panels](#updating-panels).
+   [Update a panel](docs/guide/updating.md).
+
+The desktop page has an **Add a Car Thing** button that is meant to replace
+step 3 with on-screen steps in a browser. Today it is a rehearsal: it touches
+no device, and the USB code behind it has only ever met a pretend Car Thing.
+
 ## Proofs of concept
 
-- [x] Back up a stock Car Thing
+- [x] Back up a stock Car Thing (the copy leaves out the "reserved" area of
+      its storage, which the tools cannot read and which flashing
+      overwrites; see [Risks](#risks))
 - [x] Flash Linux and show a web page over USB
 - [x] Read the knob, buttons and touch from the page
 - [x] Record from the built-in microphones (four channels; a spoken test
@@ -110,6 +192,12 @@ accounts live in local config files that are ignored by git.
       yet seen with a real cast, and no screen shows it yet)
 - [ ] Capture receiver audio and play it on other groups (`capture/` holds
       a small stream server proven with test signals only)
+- [ ] Set up a Car Thing from the hub's pages in a browser (the guided flow
+      on the desktop page is a rehearsal that touches no device; the USB
+      engine behind it, `ui/js/flasher.js`, has only met a pretend Car Thing
+      and the page does not load it)
+- [ ] Return a flashed Car Thing to its stock software from its backup (not
+      proven, and the backup leaves out the "reserved" area)
 
 ### What the panel looks like to a web page
 
@@ -140,7 +228,7 @@ Measured on a Car Thing running the test firmware in `firmware/`:
   change to a panel page seems to do nothing, check what the browser itself
   has, through its debugging port, not what the web server sends.
 - **Stock nixos-superbird breaks the host's internet on macOS** while the
-  panel is plugged in. `firmware/flake.nix` turns off the DHCP options that
+  panel is plugged in. `firmware/panel.nix` turns off the DHCP options that
   cause it.
 
 ## Updating panels
@@ -180,7 +268,7 @@ People are better served by a name, and a desktop or phone browser only
 allows the microphone on an https page, so voice search there needs one.
 
 The hub's plain address already gives each device its page: a phone gets
-the remote, anything bigger gets the panel filling the window. To put that
+the remote, anything bigger gets the desktop page. To put that
 behind `https://homie.example.com` for the house only:
 
 1. Run a stock nginx with `hub/web/nginx.conf` and a certificate for the
@@ -205,13 +293,27 @@ putting one in front of it.
 
 This installs libusb, a Python environment, and
 [superbird-tool](https://github.com/ThingLabsOSS/superbird-tool) into
-`tools/`. Back up your device before flashing anything: the backup is the only
-way to return to stock, and it must never be committed or shared.
+`tools/`. Back up your device before flashing anything
+(`scripts/flash-panel.sh` does, and will not flash without it). The backup is
+the only route back to stock there is, it is not a complete one (see
+[Risks](#risks)), and it must never be committed or shared.
 
 ## Risks
 
 Flashing custom firmware can leave a device unusable. Take a full backup
 first, and only flash a device you are willing to lose.
+
+**A return to stock is not guaranteed.** The backup the current tools make
+does not include the "reserved" area of a Car Thing's storage: the tools
+cannot read it, and installing Homie overwrites it. What that area holds on
+a given unit is not known, and restoring a Car Thing from its backup has not
+been proven. Treat flashing as one-way.
+
+**The hub has no sign-in.** Anyone who can reach its address can control the
+music. Keep it on the home network, as "A name and https at home" says.
+
+**It is a proof of concept.** It has been set up in one home, by the person
+who wrote it. Expect steps in the guide that have only been done once.
 
 ## Credits and license
 
@@ -219,4 +321,5 @@ Homie builds on years of community work on the Car Thing. See
 [CREDITS.md](CREDITS.md).
 
 Licensed under the [Apache License 2.0](LICENSE). Homie is not affiliated
-with Spotify.
+with, endorsed by or supported by Spotify. "Car Thing" is used here only to
+name the hardware.
