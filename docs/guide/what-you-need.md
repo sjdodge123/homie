@@ -8,10 +8,9 @@ been tried, it says so.
 
 | You need | Why |
 |---|---|
-| A computer that is always on, running Linux, with Docker and Docker Compose. A NAS that runs Docker counts. | The hub and Music Assistant run as containers. `hub/compose.yaml` gives both the host's own network, which Music Assistant needs to find speakers, and that is a Linux feature. This guide has not been checked with Docker Desktop on a Mac or Windows. |
+| A computer that is always on, running Linux, with Docker and Docker Compose. A NAS that runs Docker counts. Its processor can be either common kind, amd64 or arm64. | The hub and Music Assistant run as containers. `hub/compose.yaml` gives both the host's own network, which they need to find speakers and screens, and that is a Linux feature. Docker Desktop on a Mac or Windows will not do: see "The network" in [Start the hub](hub.md). |
 | Speakers that [Music Assistant](https://www.music-assistant.io/) can play to, on the same network as that computer. | Homie controls music through Music Assistant. It has been used with Chromecast speakers and speaker groups. |
 | An account with a streaming service that Music Assistant supports. | Something to play. You sign in inside Music Assistant, not in Homie. |
-| `git`, to get the code. | The hub's image is built from the repository. There is no image to download. |
 
 That is enough for [the hub](hub.md) and for phones, laptops and TVs.
 

@@ -81,7 +81,7 @@ accounts live in local config files that are ignored by git.
 
 | Folder | What it holds |
 |---|---|
-| `hub/` | The hub, in Python, and `compose.yaml`, which runs it beside Music Assistant. `PROTOCOL.md` is how a screen talks to it. `web/` is an https front for it. |
+| `hub/` | The hub, in Python, the `Dockerfile` its published image is built from, and `compose.yaml`, which runs that image beside Music Assistant. `PROTOCOL.md` is how a screen talks to it. `web/` is an https front for it. |
 | `ui/` | The pages the hub serves: the panel, the phone remote, the board for a TV, the desktop page, and a demo that runs on pretend music with no hub. |
 | `firmware/` | The panel firmware, built on nixos-superbird. |
 | `scripts/` | Build the firmware, back up and flash a Car Thing, push or publish an update. |
@@ -98,16 +98,19 @@ not been proven. Read [Risks](#risks) before step 3.
 1. **Try it with no hardware.** Open `ui/index.html` in a browser. The demo
    runs the real pages on pretend music.
    [More ways to try it](docs/guide/demo.md).
-2. **Start the hub.** On an always-on Linux server or NAS with Docker:
+2. **Start the hub.** On an always-on Linux server or NAS with Docker, in a
+   folder of its own. No copy of this repository is needed and nothing is
+   built: the hub comes as a published image.
 
    ```bash
-   cd hub
+   curl -fsSLO https://raw.githubusercontent.com/sjdodge123/homie/main/hub/compose.yaml
    mkdir -p data/music-assistant data/firmware
-   MA_TOKEN=not-yet docker compose up -d music-assistant
+   docker compose up -d music-assistant
    ```
 
    Open `http://YOUR_SERVER_IP:8095`, set up Music Assistant and create a
-   long-lived access token. Put `MA_TOKEN=<the token>` in `hub/.env`, then:
+   long-lived access token. Put `MA_TOKEN=<the token>` in a file named
+   `.env` beside `compose.yaml`, then:
 
    ```bash
    docker compose up -d
@@ -134,7 +137,8 @@ not been proven. Read [Risks](#risks) before step 3.
    running `bridge/homie-bt-nap.service`.
    [Pair it to a bridge](docs/guide/pair-a-bridge.md).
 5. **Update it later.** Changes to the pages reach panels when the hub is
-   rebuilt. Changes to the firmware go by cable with
+   upgraded (`docker compose pull`, then `docker compose up -d`). Changes to
+   the firmware go by cable with
    `scripts/push-firmware.sh`, or from the hub as described under
    [Updating panels](#updating-panels).
    [Update a panel](docs/guide/updating.md).
@@ -240,9 +244,10 @@ can also update itself from the hub:
 1. `scripts/publish-firmware.sh` builds the firmware, signs it and uploads
    it to the hub. The first run makes a signing key and an upload token in
    `firmware/keys/` (ignored by git; keep the key, and keep it private).
-   Copy the upload token into the hub's firmware folder as `upload-token`,
-   and install that first build on each panel by cable so it has the
-   matching public key.
+   Copy the upload token into the hub's firmware folder as `upload-token`
+   (or give it to the hub as `HOMIE_FIRMWARE_TOKEN` in its `.env`), and
+   install that first build on each panel by cable so it has the matching
+   public key.
 2. Plug a panel into any computer's USB port. If the hub holds a later
    version than the panel runs (`superbird.version` in
    `firmware/panel.nix`, so raise it before publishing), the panel says
@@ -274,6 +279,9 @@ behind `https://homie.example.com` for the house only:
 1. Run a stock nginx with `hub/web/nginx.conf` and a certificate for the
    name. A certificate for a name that only resolves at home has to come
    from a DNS challenge; one you already renew for the domain will do.
+   Where the server's ports 80 and 443 are free, `hub/compose.yaml` runs
+   that nginx for you: see "Optional: an https front" in
+   [Start the hub](docs/guide/hub.md).
 2. Give that container ports 80 and 443 on an address inside the house that
    the router forwards nothing to. If the server's own web ports are taken
    (a NAS's own pages usually hold them), give the container an address of
