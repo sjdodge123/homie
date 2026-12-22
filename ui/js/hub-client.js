@@ -16,7 +16,11 @@
  * into the one state.js describes. Nothing else in the UI changes.
  *
  * What it adds to the mock's shape (all optional for a view to use):
- *   hub.onNotice(fn)   fn({ text }) when the hub refuses a command and says why
+ *   hub.onNotice(fn)   fn({ text, kind }) when the hub refuses a command and
+ *                      says why. kind is 'refused', or 'stalled' for something
+ *                      that should have started music, or 'notAdded' when a
+ *                      song this screen asked for was not added. (The mock
+ *                      has onNotice too, for 'notAdded' only.)
  *   hub.canVoice()     { ok: true }, or { ok: false, reason, short } when voice
  *                      search cannot be offered on this screen
  *   hub.setName(name)  change this screen's guest name
@@ -25,8 +29,10 @@
  *
  * Where it differs from the mock: the hub answers later, so enqueue() and
  * voicePick() cannot return the queued item. They return { qid: null } when
- * the request was sent and null when it could not be; the new row's qid
- * arrives with the 'added' event.
+ * the request was sent and null when it could not be (or when this screen
+ * already has an add in flight); the new row's qid arrives with the 'added'
+ * event. Both take a second argument, done(result), called once when the
+ * hub has answered or has not answered in time: see "Adding a song" below.
  */
 (function (H) {
   'use strict';
@@ -36,6 +42,7 @@
   var PONG_WAIT_MS = 10000;       // no pong in this long: the line is dead
   var OPEN_WAIT_MS = 8000;        // no welcome in this long: try again
   var REPLY_WAIT_MS = 8000;       // give up on a command's reply
+  var ADD_WAIT_MS = 25000;        // except an add: the hub answers only once the music system has taken the song
   var BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
   var VOL_SEND_MS = 60;           // a spinning knob sends at most one volume per this
   var VOL_HOLD_MS = 1500;         // our own volume outranks the hub's for this long
@@ -45,6 +52,8 @@
   var UPLOAD_WAIT_MS = 20000;     // give up on sending a recording
   var VOICE_ASKED_MS = 6000;      // an error this soon after asking is ours
   var OFFSET_SLACK_MS = 20;       // ignore offset changes smaller than this
+  var START_GRACE_MS = 700;       // our own "starting" outlives an ok reply by this, for the hub's to arrive
+  var START_FAILED = "That one wouldn't start. Try again or pick another.";
 
   var PLAYBACK = { playing: 1, paused: 1, stopped: 1 };
   var VOICE_PHASE = { off: 1, listening: 1, thinking: 1, results: 1, error: 1 };
@@ -86,6 +95,8 @@
     var recorder = H.createRecorder ? H.createRecorder() : null;
     var talk = null;                  // { saw, recording, timer } from button down to hand-over
     var upload = null;                // the recording on its way to the hub
+    var start = null;                 // { title, by, at, seen, was } our own press on something that starts music
+    var add = null;                   // { title, at } our own add, until the hub has answered it
     // Where the hub's http side is: the WebSocket address without its path.
     var httpBase = url.replace(/^ws/, 'http').replace(/\/homie\/ws.*$/, '');
 
@@ -101,19 +112,21 @@
     function hello() {
       return { t: 'hello', kind: kind, label: label, name: name, zone: wantZone };
     }
-    /* done, when given, is always called later, with the hub's reply or with
-       { ok: false } when there was none. Never throws. */
-    function cmd(cmdName, args, done) {
+    /* done, when given, is always called later, with the hub's reply or,
+       when there was none, with { ok: false, why }: 'timeout' (no answer in
+       waitMs, REPLY_WAIT_MS unless given), 'lost' (the connection went) or
+       'unsent'. Never throws. */
+    function cmd(cmdName, args, done, waitMs) {
       var msg = { t: 'cmd', name: cmdName };
       if (args) msg.args = args;
       var id = 0;
       if (done) {
         id = ++cmdSeq;
         msg.id = id;
-        pending[id] = { done: done, timer: setTimeout(function () { settle(id, { ok: false }); }, REPLY_WAIT_MS) };
+        pending[id] = { done: done, timer: setTimeout(function () { settle(id, { ok: false, why: 'timeout' }); }, waitMs || REPLY_WAIT_MS) };
       }
       var sent = send(msg);
-      if (!sent && id) setTimeout(function () { settle(id, { ok: false }); }, 0);
+      if (!sent && id) setTimeout(function () { settle(id, { ok: false, why: 'unsent' }); }, 0);
       return sent;
     }
     /* A command whose refusal is worth telling the person about. */
@@ -282,6 +295,10 @@
         by: v.by ? text(v.by) : null
       });
     }
+    function tidyStarting(v) {
+      if (!v || typeof v !== 'object') return null;
+      return { title: text(v.title), by: v.by ? text(v.by) : null, at: isFinite(v.at) ? toLocal(v.at) : Date.now() };
+    }
     function tidyEvent(e) {
       if (!e || typeof e !== 'object' || e.seq == null || !e.type) return null;
       return {
@@ -309,6 +326,7 @@
         track: track,
         position: Math.max(0, num(raw.position, 0)),
         positionAt: isFinite(raw.positionAt) ? toLocal(raw.positionAt) : Date.now(),
+        starting: tidyStarting(raw.starting),
         bpm: num(raw.bpm, 0) > 0 ? Number(raw.bpm) : (track ? track.bpm : null),
         volume: volume,
         outputVolume: level(raw.outputVolume, volume),
@@ -413,6 +431,131 @@
       }
     }
 
+    /* ---- A press that starts music is answered at once ----------------- */
+    /* PROTOCOL.md, "Starting something". A speaker can take seconds to
+       wake, and the link to the hub is slow as well, so the screen must not
+       wait for either: state.starting is set here, on the press itself, and
+       the hub's own "starting" takes over when it arrives. Ours ends when
+       the hub's has come and gone (the music began, or it stalled), when
+       the music is seen to begin without it, when the hub says no, or when
+       the hub never answers at all. */
+    function playKey(s) { return s.playback + '|' + (s.track ? s.track.id : ''); }
+    function dropStart() {
+      if (start) clearTimeout(start.timer);
+      start = null;
+    }
+    function endStart() {
+      dropStart();
+      if (open && lastRaw) apply();
+      else if (store.get().starting) store.set({ starting: null });
+    }
+    function beginStart(title) {
+      var s = store.get();
+      if (!open || !s.zone) return null;
+      dropStart();
+      var mine = start = { title: text(title), by: name, at: Date.now(), seen: false, was: playKey(s), timer: null };
+      if (!s.starting) store.set({ starting: { title: mine.title, by: mine.by, at: mine.at } });
+      return mine;
+    }
+    function startRules(s) {
+      if (!start) return;
+      if (s.starting) { start.seen = true; return; }          // the hub's word from here on
+      if (start.seen) { dropStart(); return; }                // it has come and gone
+      if (s.playback === 'playing' && playKey(s) !== start.was) { dropStart(); return; }   // began before the hub could say so
+      s.starting = { title: start.title, by: start.by, at: start.at };
+    }
+    /* Send a command that should start music. True when it was sent.
+       then, when given, is called after the reply has been dealt with, with
+       the reply and the sentence the person was told (null if none). */
+    function askStart(title, cmdName, args, waitMs, then) {
+      var mine = beginStart(title);
+      return cmd(cmdName, args, function (reply) {
+        var ours = !!mine && start === mine;
+        var told = null;
+        if (reply.ok) {
+          // The hub's "starting" normally arrives before its reply. If it
+          // has not, give it a moment, then stop showing ours.
+          if (ours && !mine.seen) mine.timer = setTimeout(function () { if (start === mine && !mine.seen) endStart(); }, START_GRACE_MS);
+        } else {
+          var unanswered = ours && !mine.seen;
+          if (ours) endStart();
+          // The hub's own sentences say what to do ("Nothing to play yet.
+          // Pick something first."). A bare refusal from the music system,
+          // or no answer at all, gets Homie's.
+          if (reply.error) told = /music system/i.test(reply.error) ? START_FAILED : text(reply.error);
+          else if (unanswered) told = START_FAILED;
+          if (told) notify(told, 'stalled');
+        }
+        if (then) then(reply, told);
+      }, waitMs);
+    }
+    function upNext(s) {
+      if (s.track && s.playback !== 'stopped') return s.track.title;
+      return s.queue[0] ? s.queue[0].title : '';
+    }
+
+    /* ---- Adding a song --------------------------------------------------- */
+    /* The hub replies to enqueue and voicePick only once the music system
+       has taken the song, which for a streaming song can be ten seconds or
+       more. So an add gets a longer wait than other commands, and from the
+       press until the answer state.adding says what is on its way, so the
+       screen can show it. One add at a time per screen: a second is not
+       sent. done(result), when given, is called once:
+         { ok: true, started }              taken. started: the speaker was
+                                            quiet, so it is being played, not
+                                            queued (state.starting has it)
+         { ok: false, text, unanswered }    not added. text is what the
+                                            person has been told (Homie says
+                                            it too). unanswered: the hub did
+                                            not say no, it did not answer, so
+                                            the song may still turn up
+       On a playing speaker the row itself arrives a little after the reply,
+       with an 'added' event that carries its qid. */
+    function askAdd(title, cmdName, args, done) {
+      var s = store.get();
+      if (add || !open || !s.zone) return null;
+      var mine = add = { title: text(title), at: Date.now() };
+      store.set({ adding: { title: mine.title, at: mine.at } });
+      var finish = function (result) {
+        if (mine.over) return;
+        mine.over = true;
+        if (add === mine) {
+          add = null;
+          if (open && lastRaw) apply(); else store.set({ adding: null });
+        }
+        if (done) { try { done(result); } catch (e) { /* a view's mistake must not stop the client */ } }
+      };
+      var failed = function (sentence, unanswered) {
+        return { ok: false, text: sentence, unanswered: !!unanswered };
+      };
+      var sent;
+      if (s.playback === 'stopped') {
+        // The first song on a quiet speaker is played, not queued.
+        sent = askStart(title, cmdName, args, ADD_WAIT_MS, function (reply, told) {
+          // No reply, but the hub's own "starting" was seen: it has it in hand.
+          if (reply.ok || (reply.why === 'timeout' && !told)) finish({ ok: true, started: true });
+          else if (told) finish(failed(told, !reply.error));
+          else { notify(H.ADD_LINES.unanswered, 'notAdded'); finish(failed(H.ADD_LINES.unanswered, true)); }
+        });
+      } else {
+        sent = cmd(cmdName, args, function (reply) {
+          if (reply.ok) { finish({ ok: true, started: false }); return; }
+          var sentence = reply.error ? H.ADD_LINES.refused + text(reply.error) : H.ADD_LINES.unanswered;
+          notify(sentence, 'notAdded');
+          finish(failed(sentence, !reply.error));
+        }, ADD_WAIT_MS);
+      }
+      if (!sent) {
+        // It never left: nothing to wait for, and nothing for done to hear.
+        done = null;
+        mine.over = true;
+        if (add === mine) { add = null; store.set({ adding: null }); }
+        return null;
+      }
+      return { qid: null };
+    }
+    function addRules(s) { s.adding = add ? { title: add.title, at: add.at } : null; }
+
     /* ---- Press to talk: recording and sending -------------------------- */
     /* PROTOCOL.md, "Voice search". Button down: voiceStart goes to the hub
        and, at the same moment, the microphone is asked for, so it is open
@@ -473,6 +616,8 @@
       if (s.me.id) hub.id = s.me.id;
       s.voice = voiceRules(s.voice);
       volumeRules(s);
+      startRules(s);
+      addRules(s);
       if (s.zone) wantZone = s.zone.id;
       store.set(s);
       followTalk(s);
@@ -513,7 +658,9 @@
       clearTimeout(openTimer);
       stopPings();
       samples = [];
-      Object.keys(pending).forEach(function (id) { settle(id, { ok: false }); });
+      dropStart();   // before the replies are given up on, so it ends quietly
+      Object.keys(pending).forEach(function (id) { settle(id, { ok: false, why: 'lost' }); });
+      add = null;
       dropHold();
       endTalk();
       dropUpload();
@@ -525,8 +672,8 @@
       episode = null;
       // Keep what was on screen, but nobody is listening any more.
       var s = store.get();
-      if (s.connected || s.voice.phase !== 'off' || s.ducked) {
-        store.set({ connected: false, voice: VOICE_OFF, ducked: false, outputVolume: s.volume });
+      if (s.connected || s.voice.phase !== 'off' || s.ducked || s.starting || s.adding) {
+        store.set({ connected: false, voice: VOICE_OFF, ducked: false, outputVolume: s.volume, starting: null, adding: null });
       }
       retry();
     }
@@ -545,9 +692,9 @@
     }
     function onVisible() { if (!document.hidden) nudgeRetry(); }
 
-    function notify(message) {
+    function notify(message, noticeKind) {
       notices.slice().forEach(function (fn) {
-        try { fn({ text: message }); } catch (e) { /* keep going */ }
+        try { fn({ text: message, kind: noticeKind || 'refused' }); } catch (e) { /* keep going */ }
       });
     }
 
@@ -571,9 +718,18 @@
       },
       tuneOut: function () { wantZone = null; cmd('tuneOut'); },
 
-      play: function () { ask('play'); },
+      /* play, toggle, playQueueItem, playPick, and enqueue or voicePick on
+         a quiet speaker start music: state.starting is set at once (see
+         "A press that starts music is answered at once"). */
+      play: function () {
+        var s = store.get();
+        if (s.playback === 'playing') ask('play'); else askStart(upNext(s), 'play');
+      },
       pause: function () { ask('pause'); },
-      toggle: function () { ask('toggle'); },
+      toggle: function () {
+        var s = store.get();
+        if (s.playback === 'playing') ask('toggle'); else askStart(upNext(s), 'toggle');
+      },
       stop: function () { ask('stop'); },
       next: function () { ask('next'); },
       previous: function () { ask('previous'); },
@@ -589,11 +745,15 @@
         showVolume((vol ? vol.value : store.get().volume) + delta);
       },
 
-      playQueueItem: function (index) { ask('playQueueItem', { index: index }); },
+      playQueueItem: function (index) {
+        var t = store.get().queue[index];
+        if (t) askStart(t.title, 'playQueueItem', { index: index });
+      },
       boost: function (index) { ask('boost', { index: index }); },
-      enqueue: function (track) {
-        if (!track || track.id == null || !tuned()) return null;
-        return ask('enqueue', { track: track }) ? { qid: null } : null;
+      /* See "Adding a song": done(result) hears how it went. */
+      enqueue: function (track, done) {
+        if (!track || track.id == null) return null;
+        return askAdd(track.title, 'enqueue', { track: track }, done);
       },
       search: function (query, cb) {
         cmd('search', { text: text(query) }, function (reply) {
@@ -601,7 +761,10 @@
           if (cb) cb(found);
         });
       },
-      playPick: function (id) { ask('playPick', { id: id }); },
+      playPick: function (id) {
+        var pick = store.get().picks.filter(function (p) { return p.id === id; })[0];
+        askStart(pick ? pick.title : '', 'playPick', { id: id });
+      },
 
       canVoice: canVoice,
       voiceStart: function () {
@@ -653,9 +816,10 @@
         if (hold) { dropHold(); apply(); }
         cmd('voiceCancel');
       },
-      voicePick: function (index) {
-        if (!store.get().voice.results[index]) return null;
-        return ask('voicePick', { index: index }) ? { qid: null } : null;
+      voicePick: function (index, done) {
+        var found = store.get().voice.results[index];
+        if (!found) return null;
+        return askAdd(found.title, 'voicePick', { index: index }, done);
       },
 
       /* ---- Beyond the mock's shape ------------------------------------ */
@@ -673,7 +837,7 @@
       status: function () {
         return {
           url: url, open: open, attempt: attempt, offset: Math.round(offset), rtt: lastRtt, zone: wantZone,
-          talking: !!talk, recording: !!(talk && talk.recording), uploading: !!upload
+          talking: !!talk, recording: !!(talk && talk.recording), uploading: !!upload, starting: !!start, adding: !!add
         };
       },
       close: function () {
@@ -682,6 +846,8 @@
         clearInterval(jumpTimer);
         clearTimeout(volSendTimer);
         clearTimeout(volHoldTimer);
+        dropStart();
+        add = null;
         endTalk();
         dropUpload();
         window.removeEventListener('online', nudgeRetry);

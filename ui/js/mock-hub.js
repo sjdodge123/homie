@@ -23,17 +23,35 @@
  *   hub.setVolume(0..100)  hub.nudgeVolume(delta)
  *   hub.playQueueItem(index)       jump to a song in the queue
  *   hub.boost(index)               vote a queued song up one place
- *   hub.enqueue(track)             add to the end of the queue
+ *   hub.enqueue(track, done)       add to the end of the queue
  *   hub.search(text, callback)     typed search; callback gets a list of tracks
  *   hub.playPick(id)               start one of state.picks
  *   hub.voiceStart()               begin listening (lowers the music)
  *   hub.voiceStop()                stop listening and search for what was heard
  *   hub.voiceCancel()              leave voice search
- *   hub.voicePick(index)           queue one of the voice results
+ *   hub.voicePick(index, done)     queue one of the voice results
+ *   hub.onNotice(fn)               fn({ text, kind }) when a song this screen
+ *                                  asked for was not added ('notAdded'), or
+ *                                  would not start on a quiet speaker ('stalled')
  *
- * enqueue and voicePick return the new queue row here. The real hub answers
- * later, so there they return { qid: null } and the row arrives with its
- * 'added' event; they return null when nothing could be added.
+ * A start can be made slow, to look like a speaker waking up (see
+ * house.startup below): state.starting is then set from the press until the
+ * music begins, or until it gives up with a 'stalled' event. The commands
+ * that start music return false when the start was refused.
+ *
+ * enqueue and voicePick return the new queue row here when the add is
+ * instant. The real hub answers later, so there they return { qid: null } and
+ * the row arrives with its 'added' event; they return null when nothing could
+ * be sent, or when this screen already has an add in flight. Either way
+ * done(result), when given, is called once, later, with how it went:
+ *   { ok: true, started }             taken. started: the speaker was quiet,
+ *                                     so the song is being played, not queued
+ *   { ok: false, text, unanswered }   not added; text says so and why.
+ *                                     unanswered: nobody said no, the answer
+ *                                     never came, so it may still turn up
+ * An add can be made slow, refused or left unanswered (house.adding below),
+ * as the real hub's can be: state.adding is then set from the press until
+ * the answer.
  *
  * Anything a named guest does is stamped with their name in the event, so
  * Homie can say who did it. Extras that only the demo uses are marked
@@ -112,6 +130,7 @@
     function blankZoneState() {
       return {
         playback: 'stopped', track: null, position: 0, positionAt: Date.now(), bpm: null,
+        starting: null,
         volume: 40, outputVolume: 40, ducked: false, queue: [],
         voice: { phase: 'off', text: '', results: [], owner: null, by: null },
         event: null
@@ -119,7 +138,7 @@
     }
 
     var zones = ZONES.map(function (def) {
-      return { def: def, s: blankZoneState(), history: [], timers: [], tempo: null, genres: undefined };
+      return { def: def, s: blankZoneState(), history: [], timers: [], startTimer: null, tempo: null, genres: undefined };
     });
     function zoneById(id) { return zones.filter(function (z) { return z.def.id === id; })[0] || null; }
 
@@ -154,6 +173,7 @@
         me: { id: conn.id, name: conn.guest, label: conn.label },
         zone: z ? { id: z.def.id, name: z.def.name, kind: z.def.kind } : null,
         zones: summaries(conn),
+        adding: conn.adding,
         picks: PICKS.map(function (p) { return { id: p.id, title: p.title, note: p.note }; })
       });
     }
@@ -198,6 +218,46 @@
         bpm: z.tempo || track.bpm || null, playback: 'playing'
       }, extra || {}));
     }
+    /* How a start behaves: at once by default. The demo and the pretend hub
+       slow it down to look like a speaker waking up.
+         ms       how long the music takes to begin
+         outcome  'ok' | 'stall' (never begins: 'stalled' after stallMs)
+                  | 'refuse' (the music system says no straight away) */
+    var startup = { ms: 0, outcome: 'ok', stallMs: 25000 };
+    function begin(z, title, by, go, awake) {
+      clearTimeout(z.startTimer);
+      if (startup.outcome === 'ok' && !(startup.ms > 0)) {
+        if (z.s.starting) z.s = Object.assign({}, z.s, { starting: null });
+        go();
+        return true;
+      }
+      var mark = { title: title || '', by: by || null, at: Date.now() };
+      update(z, { starting: mark });
+      var mine = function () { return z.s.starting === mark; };
+      if (startup.outcome === 'stall') {
+        z.startTimer = setTimeout(function () {
+          if (mine()) update(z, { starting: null, event: emit('stalled', { title: mark.title, by: mark.by }) });
+        }, startup.stallMs);
+        return true;
+      }
+      if (startup.outcome === 'refuse') {
+        z.startTimer = setTimeout(function () { if (mine()) update(z, { starting: null }); }, 300);
+        return false;
+      }
+      z.startTimer = setTimeout(function () {
+        if (!mine()) return;
+        z.s = Object.assign({}, z.s, { starting: null });
+        go();
+        broadcast();
+      }, awake ? startup.ms / 4 : startup.ms);   // a paused speaker is quicker than a sleeping one
+      return true;
+    }
+    /* How an add to a playing speaker behaves: at once by default.
+         ms       how long the hub takes to answer
+         outcome  'ok' | 'refuse' (it says no) | 'silent' (it never answers:
+                  the screen gives up after waitMs)
+       Adding to a quiet speaker starts it, so the start settings decide. */
+    var adding = { ms: 0, outcome: 'ok', waitMs: 25000 };
     function later(z, fn, ms) { z.timers.push(setTimeout(fn, ms)); }
     function clearVoice(z) { z.timers.forEach(clearTimeout); z.timers = []; }
     var VOICE_OFF = { phase: 'off', text: '', results: [], owner: null, by: null };
@@ -211,6 +271,8 @@
         guest: opts.guest || null,   // a person's name, for phones
         phone: !!opts.phone,
         zoneId: null,
+        adding: null,                // { title, at } while this screen's own add is unanswered
+        notices: [],
         store: null
       };
       if (opts.zone && zoneById(opts.zone)) conn.zoneId = opts.zone;
@@ -219,6 +281,73 @@
       var get = conn.store.get;
       var who = function () { return { by: conn.guest }; };
       var Z = function () { return zoneById(conn.zoneId); };
+
+      /* Put a song on a speaker: at the end of its queue, or, if it is
+         quiet, played straight away as the real hub does. Returns the queue
+         row, or false when the start was refused. */
+      function put(z, track, name) {
+        var item = q(track, name);
+        var append = function () {
+          update(z, { queue: z.s.queue.concat([item]), event: emit('added', { title: track.title, by: name || null, qid: item.qid }) });
+        };
+        if (z.s.playback !== 'stopped') { append(); return item; }
+        var ok = begin(z, track.title, name, function () {
+          if (z.s.playback !== 'stopped') { append(); return; }
+          load(z, track, { queue: topUp(z.s.queue.slice(), track), event: emit('added', { title: track.title, by: name || null, qid: null }) });
+        });
+        return ok ? item : false;
+      }
+      function notify(message, kind) {
+        conn.notices.slice().forEach(function (fn) { fn({ text: message, kind: kind }); });
+      }
+      /* This screen's own add, with the wait and the answer a real hub
+         gives (see house.adding). taken, when given, runs at the moment the
+         song is accepted. */
+      function addSong(track, name, done, taken) {
+        var z = Z(); if (!z || !track || conn.adding) return null;
+        var tell = function (result) { if (done) setTimeout(function () { done(result); }, 0); };
+        var quiet = z.s.playback === 'stopped';
+        if (quiet || (adding.outcome === 'ok' && !(adding.ms > 0))) {
+          if (!quiet && taken) taken();   // nothing can refuse it: one update carries both
+          var item = put(z, track, name);
+          if (item === false) {
+            notify("That one wouldn't start. Try again or pick another.", 'stalled');
+            tell({ ok: false, text: "That one wouldn't start. Try again or pick another.", unanswered: false });
+            return false;
+          }
+          if (quiet && taken) { taken(); broadcast(); }
+          tell({ ok: true, started: quiet });
+          return item;
+        }
+        var mark = conn.adding = { title: track.title, at: Date.now() };
+        broadcast();
+        var answer = function (ms, fn) {
+          setTimeout(function () {
+            if (conn.adding !== mark) return;
+            conn.adding = null;
+            fn();
+          }, ms);
+        };
+        var refuse = function (sentence, unanswered) {
+          broadcast();
+          notify(sentence, 'notAdded');
+          tell({ ok: false, text: sentence, unanswered: unanswered });
+        };
+        if (adding.outcome === 'refuse') {
+          answer(Math.max(300, adding.ms), function () { refuse(H.ADD_LINES.refused + 'The music system did not accept that.', false); });
+        } else if (adding.outcome === 'silent') {
+          answer(adding.waitMs, function () { refuse(H.ADD_LINES.unanswered, true); });
+        } else {
+          answer(adding.ms, function () {
+            var went = z.s.playback === 'stopped';   // the music was stopped while we waited
+            if (!went && taken) taken();
+            if (put(z, track, name) === false) { refuse("That one wouldn't start. Try again or pick another.", false); return; }
+            if (went && taken) { taken(); broadcast(); }
+            tell({ ok: true, started: went });
+          });
+        }
+        return { qid: null };
+      }
 
       var hub = {
         id: conn.id,
@@ -235,25 +364,32 @@
 
         play: function () {
           var z = Z(); if (!z) return;
-          var s = z.s;
-          if (s.playback === 'playing') return;
-          if (s.playback === 'stopped' || !s.track) {
-            var queue = topUp(s.queue.slice(), null);
-            var first = queue.shift();
-            load(z, first, { queue: topUp(queue, first), event: emit('wake', who()) });
-            return;
-          }
-          update(z, { playback: 'playing', positionAt: Date.now(), event: emit('play', who()) });
+          var was = z.s;
+          if (was.playback === 'playing') return;
+          var cold = was.playback === 'stopped' || !was.track;
+          var title = cold ? (was.queue[0] ? was.queue[0].title : '') : was.track.title;
+          return begin(z, title, conn.guest, function () {
+            var s = z.s;
+            if (s.playback === 'playing') return;
+            if (s.playback === 'stopped' || !s.track) {
+              var queue = topUp(s.queue.slice(), null);
+              var first = queue.shift();
+              load(z, first, { queue: topUp(queue, first), event: emit('wake', who()) });
+              return;
+            }
+            update(z, { playback: 'playing', positionAt: Date.now(), event: emit('play', who()) });
+          }, !cold);
         },
         pause: function () {
           var z = Z(); if (!z || z.s.playback !== 'playing') return;
           update(z, { playback: 'paused', position: H.livePosition(z.s), positionAt: Date.now(), event: emit('pause', who()) });
         },
-        toggle: function () { if (get().playback === 'playing') hub.pause(); else hub.play(); },
+        toggle: function () { if (get().playback === 'playing') hub.pause(); else return hub.play(); },
         stop: function () {
           var z = Z(); if (!z) return;
           clearVoice(z);
-          update(z, { playback: 'stopped', track: null, position: 0, positionAt: Date.now(), ducked: false, outputVolume: z.s.volume, voice: VOICE_OFF });
+          clearTimeout(z.startTimer);
+          update(z, { playback: 'stopped', track: null, position: 0, positionAt: Date.now(), starting: null, ducked: false, outputVolume: z.s.volume, voice: VOICE_OFF });
         },
 
         next: function (quiet) {
@@ -296,12 +432,15 @@
 
         playQueueItem: function (index) {
           var z = Z(); if (!z) return;
-          var s = z.s;
-          var queue = s.queue.slice();
-          if (index < 0 || index >= queue.length) return;
-          var chosen = queue.splice(index, 1)[0];
-          if (s.track) z.history.push(s.track);
-          load(z, chosen, { queue: topUp(queue, chosen), event: emit('skip', { dir: 1, by: conn.guest }) });
+          var chosen = z.s.queue[index];
+          if (!chosen) return;
+          return begin(z, chosen.title, conn.guest, function () {
+            var s = z.s;
+            var queue = s.queue.filter(function (t) { return t.qid !== chosen.qid; });
+            if (queue.length === s.queue.length) return;   // it left the queue while the speaker woke
+            if (s.track) z.history.push(s.track);
+            load(z, chosen, { queue: topUp(queue, chosen), event: emit('skip', { dir: 1, by: conn.guest }) });
+          });
         },
         boost: function (index) {
           var z = Z(); if (!z) return;
@@ -313,13 +452,7 @@
           queue.splice(Math.max(0, index - 1), 0, item);
           update(z, { queue: queue, event: emit('boost', { title: item.title, by: conn.guest, qid: item.qid }) });
         },
-        enqueue: function (track, by) {
-          var z = Z(); if (!z) return null;
-          var name = by === undefined ? conn.guest : by;
-          var item = q(track, name);
-          update(z, { queue: z.s.queue.concat([item]), event: emit('added', { title: track.title, by: name || null, qid: item.qid }) });
-          return item;
-        },
+        enqueue: function (track, done) { return addSong(track, conn.guest, done); },
         search: function (text, cb) {
           // A real hub would answer later; keep the same shape here.
           setTimeout(function () { cb(searchCatalogue(text)); }, 120);
@@ -328,13 +461,15 @@
           var z = Z(); if (!z) return;
           var pick = PICKS.filter(function (p) { return p.id === id; })[0];
           if (!pick) return;
-          var pool = CATALOGUE.filter(function (t) { return !pick.tag || t.tags.indexOf(pick.tag) >= 0; });
-          pool = pool.slice().sort(function () { return Math.random() - 0.5; });
-          var first = pool.shift();
-          var was = z.s.playback;
-          load(z, first, {
-            queue: topUp(pool.slice(0, 5).map(function (t) { return q(t); }), first),
-            event: emit(was === 'stopped' ? 'wake' : 'skip', { dir: 1, by: conn.guest })
+          return begin(z, pick.title, conn.guest, function () {
+            var pool = CATALOGUE.filter(function (t) { return !pick.tag || t.tags.indexOf(pick.tag) >= 0; });
+            pool = pool.slice().sort(function () { return Math.random() - 0.5; });
+            var first = pool.shift();
+            var was = z.s.playback;
+            load(z, first, {
+              queue: topUp(pool.slice(0, 5).map(function (t) { return q(t); }), first),
+              event: emit(was === 'stopped' ? 'wake' : 'skip', { dir: 1, by: conn.guest })
+            });
           });
         },
 
@@ -381,13 +516,23 @@
           if (z.s.voice.phase === 'off' && !z.s.ducked) return;
           update(z, { ducked: false, outputVolume: z.s.volume, voice: VOICE_OFF });
         },
-        voicePick: function (index) {
+        voicePick: function (index, done) {
           var z = Z(); if (!z) return null;
           var t = z.s.voice.results[index];
           if (!t) return null;
-          clearVoice(z);
-          z.s = Object.assign({}, z.s, { ducked: false, outputVolume: z.s.volume, voice: VOICE_OFF });
-          return hub.enqueue(t);
+          // The search closes when the song has been taken, not before: if
+          // it is refused, the results are still there to choose from.
+          return addSong(t, conn.guest, done, function () {
+            clearVoice(z);
+            z.s = Object.assign({}, z.s, { ducked: false, outputVolume: z.s.volume, voice: VOICE_OFF });
+          });
+        },
+        onNotice: function (fn) {
+          conn.notices.push(fn);
+          return function () {
+            var i = conn.notices.indexOf(fn);
+            if (i >= 0) conn.notices.splice(i, 1);
+          };
         },
 
         /* ---- Demo only ---------------------------------------------------- */
@@ -396,7 +541,8 @@
           var avoid = {};
           if (z.s.track) avoid[z.s.track.id] = 1;
           z.s.queue.forEach(function (t) { avoid[t.id] = 1; });
-          return hub.enqueue(randomTrack(avoid), name || GUESTS[Math.floor(Math.random() * GUESTS.length)]);
+          // A guest's song just arrives: the wait is theirs to sit through, not this screen's.
+          return put(z, randomTrack(avoid), name || GUESTS[Math.floor(Math.random() * GUESTS.length)]);
         },
         setGuest: function (name) { conn.guest = name || null; broadcast(); },
         /* list of strings, [] or null for "unknown"; undefined to go back
@@ -439,6 +585,15 @@
 
     return {
       connect: connect,
+      /* Demo and pretend hub only: house.startup({ ms: 4000 }) makes every
+         start take four seconds; { outcome: 'stall' } makes it never begin.
+         Returns the settings. */
+      startup: function (patch) { return Object.assign(startup, patch || {}); },
+      /* The same for adding a song to a playing speaker:
+         house.adding({ ms: 5000 }) makes the answer take five seconds,
+         { outcome: 'refuse' } makes it a no, { outcome: 'silent', waitMs:
+         8000 } never answers and gives up after eight. */
+      adding: function (patch) { return Object.assign(adding, patch || {}); },
       zones: ZONES,
       guests: GUESTS,
       catalogue: CATALOGUE

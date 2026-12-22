@@ -750,10 +750,739 @@
 .hf-sheet-close { flex: 0 0 52px; margin-top: 8px !important; }
 .hf-sheet-close.is-off { display: none !important; }
 
+/* ======================================================================
+   Pressed, waiting and starting (press.js). A press is drawn in the next
+   frame and never waits for the hub: no transitions here.
+     is-pressed   a finger is on it, or was a moment ago
+     is-busy      pressed, and the hub has not answered yet
+     is-waiting   the play button while something is starting
+     is-starting  the thing that was chosen and is on its way
+     is-soft      the other choices meanwhile
+   ====================================================================== */
+.homie-dots { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 3px; vertical-align: middle; }
+.homie-dots i { display: block; width: 5px; height: 5px; background: currentColor; opacity: 0.25; animation: homie-dot 1.2s steps(1, end) infinite; }
+.homie-dots i:nth-child(2) { animation-delay: 0.4s; }
+.homie-dots i:nth-child(3) { animation-delay: 0.8s; }
+@keyframes homie-dot { 0% { opacity: 1; } 34% { opacity: 0.25; } 100% { opacity: 0.25; } }
+
+/* Panel */
+.hp-tab.is-pressed, .hp-tab.is-busy { background: var(--bg-3); color: var(--ink) !important; box-shadow: inset 0 -4px 0 var(--teal); }
+.hp-tab.is-pressed .homie-icon, .hp-tab.is-busy .homie-icon { opacity: 1; }
+.hp-tab.is-pressed .hp-key, .hp-tab.is-busy .hp-key { border-color: var(--teal); color: var(--teal); }
+.hp-tab.is-unavailable.is-pressed { box-shadow: inset 0 -4px 0 var(--ink-3); }
+.hp-btn.is-busy { background: var(--line) !important; }
+.hp-btn.is-main.is-pressed, .hp-btn.is-main.is-busy { background: var(--teal-dim) !important; border-color: var(--teal-dim) !important; }
+.hp-btn.is-main.is-waiting { background: #2b2412 !important; border-color: var(--gold) !important; color: var(--gold) !important; }
+.hp-upnext-peek.is-pressed, .hp-chip-zone.is-pressed { background: var(--bg-3) !important; border-color: var(--teal) !important; }
+.hp-row.is-pressed, .hp-pick.is-pressed { border-color: var(--teal) !important; background: var(--line) !important; }
+
+.hp-head .homie-dots { margin: 0 auto 0 10px; align-self: center; color: var(--gold); }
+.hp-head .homie-dots i { width: 6px; height: 6px; }
+.hp-head h2 { flex: 0 1 auto; min-width: 0; }
+.hp-screen.is-starting .hp-head h2 { color: var(--gold); }
+.hp-screen.is-starting .hp-head span { display: none; }   /* the title needs the room */
+.hp-pick em { display: none; font-style: normal; }
+.hp-pick.is-starting, .hp-row.is-starting { border-color: var(--gold) !important; background: #2b2412 !important; }
+.hp-pick.is-starting span { display: none; }
+.hp-pick.is-starting em {
+  display: inline-flex; align-items: center; gap: 8px;
+  margin-top: 6px; padding: 3px 8px;
+  background: var(--gold); color: #2b2412;
+  font-size: 14px; font-weight: 700;
+}
+.hp-row.is-starting .hp-row-act { display: inline-flex; align-items: center; gap: 8px; background: var(--gold); color: #2b2412; }
+.hp-row.is-starting .hp-row-meta { display: none; }
+.hp-pick.is-soft, .hp-row.is-soft { opacity: 0.4; }
+.hp-idle.is-starting .hp-howto { opacity: 0.4; }
+/* Now playing: what is on its way, where the progress bar is. */
+.hp-starting {
+  display: none; align-items: center; gap: 10px;
+  height: 34px; padding: 0 10px;
+  border: 2px solid var(--gold); background: #2b2412; color: var(--gold);
+  font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden;
+}
+.hp-starting b { flex: 0 0 auto; padding: 2px 8px; background: var(--gold); color: #2b2412; font-size: 13px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+.hp-starting span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* Phone */
+.hf-btn.is-pressed, .hf-btn.is-busy { background: var(--line) !important; }
+.hf-btn.is-main.is-pressed, .hf-btn.is-main.is-busy { background: var(--teal-dim) !important; border-color: var(--teal-dim) !important; }
+.hf-btn.is-main.is-waiting { background: #2b2412 !important; border-color: var(--gold) !important; color: var(--gold) !important; }
+.hf-tab.is-pressed { background: var(--bg-3); color: var(--ink) !important; }
+.hf-zone.is-pressed, .hf-mic.is-pressed { background: var(--bg-3) !important; border-color: var(--teal) !important; }
+.hf-row.is-pressed { border-color: var(--teal) !important; background: var(--bg-3) !important; }
+.hf-pill.is-pressed, .hf-boost.is-pressed { background: var(--teal-dim) !important; border-color: var(--teal-dim) !important; color: #10231f !important; }
+.hf-starting { display: none; align-items: center; gap: 8px; height: 18px; margin-top: 6px; color: var(--gold); font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; }
+.hf-starting em { flex: 0 0 auto; padding: 1px 6px; background: var(--gold); color: #2b2412; font-style: normal; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+.hf-starting span { display: block; flex: 0 1 auto; min-width: 0; color: var(--gold); font-size: 13px; overflow: hidden; text-overflow: ellipsis; }
+.hf-list.is-soft .hf-pill { opacity: 0.4; }
+
+/* Adding a song: the pressed button waits, and a failure says so in the list. */
+.hp-voice-note {
+  display: none;
+  margin-top: 8px; padding: 6px 12px;
+  border: 2px solid var(--coral); background: #2d1814; color: var(--ink);
+  font-size: 15px; font-weight: 600; line-height: 1.3;
+  max-height: 56px; overflow: hidden;
+}
+.hp-voice.has-note .hp-voice-note { display: block; }
+.hp-voice.has-note .hp-voice-body { margin-top: 8px; }
+.hp-voice.has-note .hp-list { height: 172px; }
+.hf-pill.is-solid.is-waiting {
+  display: inline-flex !important; align-items: center; justify-content: center; gap: 6px;
+  background: #2b2412 !important; border-color: var(--gold) !important; color: var(--gold) !important;
+}
+.hf-list.is-soft .hf-pill.is-waiting { opacity: 1; }
+.hf-note {
+  margin: 2px 0 6px; padding: 8px 10px;
+  border: 2px solid var(--coral); background: #2d1814; color: var(--ink);
+  font-size: 14px; font-weight: 600; line-height: 1.35;
+}
+.hf-adding {
+  display: flex; align-items: center; gap: 8px;
+  min-height: 44px; padding: 6px 10px; margin-bottom: 2px;
+  border: 2px dashed var(--gold); color: var(--gold);
+  font-size: 14px; font-weight: 600;
+}
+.hf-adding span { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Board */
+.hb.is-starting .hb-state { visibility: visible; display: inline-flex; align-items: center; gap: 0.6em; max-width: 100%; background: #2b2412; white-space: nowrap; overflow: hidden; }
+.hb.is-starting .hb-state .homie-dots { gap: 0.25em; }
+.hb.is-starting .hb-state .homie-dots i { width: 0.4em; height: 0.4em; }
+.hb.is-starting.is-stopped .hb-label { color: var(--gold); }
+
 /* ---- Reduced motion --------------------------------------------------- */
 .reduced-motion .hp-caret { animation: none; }
 .reduced-motion .hp-cycle.is-running { transition: none; }
+.reduced-motion .homie-dots i { animation: none; opacity: 0.7; }
 @media (prefers-reduced-motion: reduce) {
   .hp-caret { animation: none; }
   .hp-cycle.is-running { transition: none; }
+  .homie-dots i { animation: none; opacity: 0.7; }
+}
+
+/* ======================================================================
+   Desktop: a laptop or desktop window, about 1024 to 1920 wide, worked with
+   a mouse and a keyboard (desktop.js). Fills its container. Three columns
+   (speakers and Homie, the music, up next) between a search bar and a bar
+   of controls. Same flat fills and hard edges as everywhere else.
+   ====================================================================== */
+
+.hd {
+  --hd-side: 280px;
+  --hd-queue: clamp(288px, 26vw, 440px);
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: var(--hd-side) minmax(0, 1fr) var(--hd-queue);
+  grid-template-rows: 64px minmax(0, 1fr) 88px;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 16px;
+  line-height: 1.25;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.hd * { box-sizing: border-box; }
+.hd button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; text-align: left; }
+.hd button:focus, .hd input:focus { outline: none; }
+/* A keyboard needs to see where it is. A mouse click does not leave this behind. */
+.hd button:focus-visible, .hd .hd-range:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.hd h2 { margin: 0; }
+.hd [hidden] { display: none !important; }
+
+.hd-key {
+  display: inline-block;
+  flex: 0 0 auto;
+  min-width: 22px;
+  padding: 0 5px;
+  border: 2px solid var(--ink-3);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* ---- Top: search, the microphone, which speaker ----------------------- */
+.hd-top {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 16px 0 0;
+  background: var(--bg-2);
+  border-bottom: 2px solid var(--line);
+  min-width: 0;
+}
+.hd-brand { flex: 0 0 var(--hd-side); display: flex; align-items: center; gap: 10px; padding-left: 20px; font-size: 20px; font-weight: 700; letter-spacing: 0.02em; }
+.hd-field {
+  flex: 1 1 320px;
+  min-width: 0;
+  max-width: 720px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px 0 12px;
+  border: 2px solid var(--line);
+  background: var(--bg);
+  cursor: text;
+}
+.hd-field.is-on { border-color: var(--teal); }
+.hd-field input {
+  flex: 1 1 auto; min-width: 0; height: 36px;
+  border: 0; outline: 0; background: transparent; color: var(--ink);
+  font: inherit; font-size: 17px;
+  -webkit-appearance: none; appearance: none;
+  -webkit-user-select: text; user-select: text;
+}
+.hd-field input::placeholder { color: var(--ink-3); }
+.hd-field input::-webkit-search-cancel-button { display: none; }
+.hd-field input:disabled { cursor: default; }
+.hd-leave { flex: 0 0 auto; display: flex !important; align-items: center; height: 32px; padding: 0 4px !important; }
+.hd-leave.is-pressed .hd-key { border-color: var(--teal); color: var(--teal); }
+
+.hd-mic {
+  flex: 0 0 auto;
+  height: 44px;
+  display: flex !important;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px 0 12px !important;
+  border: 2px solid var(--teal-dim) !important;
+  touch-action: none;
+}
+.hd-mic b { display: block; font-size: 14px; font-weight: 700; color: var(--teal); white-space: nowrap; }
+.hd-mic small { display: block; font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.hd-mic.is-pressed { background: var(--bg-3) !important; border-color: var(--teal) !important; }
+.hd-mic.is-live { background: #12332e !important; border-color: var(--teal) !important; }
+.hd-mic.is-live small { color: var(--ink-2); }
+/* Voice search cannot be offered on this screen: greyed, with the reason. */
+.hd-mic.is-unavailable { border-color: var(--line) !important; cursor: default; }
+.hd-mic.is-unavailable b { color: var(--ink-3); }
+.hd-mic.is-unavailable .homie-icon { opacity: 0.3; }
+.hd-mic.is-unavailable.is-pressed { background: none !important; border-color: var(--ink-3) !important; }
+
+.hd-legend { flex: 0 0 auto; margin-left: auto; display: none; gap: 16px; color: var(--ink-3); font-size: 13px; white-space: nowrap; overflow: hidden; }
+.hd-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.hd-tuned {
+  flex: 0 1 auto; min-width: 0; max-width: 240px; margin-left: auto;
+  display: flex; align-items: center; gap: 8px;
+  height: 36px; padding: 0 12px;
+  border: 2px solid var(--teal-dim); color: var(--teal);
+  font-size: 14px; font-weight: 700;
+}
+.hd-tuned span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hd-tuned.is-off { border-color: var(--line); color: var(--ink-2); }
+.hd-tuned.is-off .homie-icon { opacity: 0.4; }
+.hd.is-offline .hd-tuned { border-color: var(--gold); color: var(--gold); }
+
+/* ---- Shared by the columns: headings, lists, rows, pills -------------- */
+.hd-head { flex: 0 0 auto; display: flex; align-items: baseline; gap: 10px; padding: 16px 16px 10px; min-width: 0; }
+.hd-head h2 { flex: 0 1 auto; min-width: 0; font-size: 13px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--teal); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hd-head > span { flex: 0 0 auto; margin-left: auto; font-family: var(--mono); font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+.hd-head.is-big { align-items: center; padding: 0 0 14px; }
+.hd-head.is-big h2 { font-size: 24px; letter-spacing: 0; text-transform: none; color: var(--ink); }
+.hd-head.is-big .hd-pill { margin-left: auto; }
+.hd-head .homie-dots { align-self: center; color: var(--gold); }
+.hd-head .homie-dots i { width: 6px; height: 6px; }
+
+.hd-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.hd-list::-webkit-scrollbar { width: 10px; }
+.hd-list::-webkit-scrollbar-thumb { background: var(--line); border: 2px solid transparent; background-clip: padding-box; }
+.hd-list::-webkit-scrollbar-track { background: transparent; }
+.hd-empty { padding: 18px 10px; color: var(--ink-2); font-size: 15px; line-height: 1.45; }
+.hd-empty b { color: var(--ink); }
+
+.hd-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 58px;
+  margin-bottom: 2px;
+  padding: 5px 10px 5px 6px;
+  background: var(--bg-2);
+  border: 2px solid transparent;
+}
+.hd-row:hover { background: var(--bg-3); }
+.hd-row.is-new { border-color: var(--gold); }
+.hd-row.is-starting { border-color: var(--gold); background: #2b2412; }
+.hd-row.is-soft { opacity: 0.4; }
+.hd-row .homie-art { flex: 0 0 44px; width: 44px; height: 44px; }
+.hd-row-text { flex: 1 1 auto; min-width: 0; }
+.hd-row-text b { display: block; font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hd-row-text span { display: block; font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hd-row-meta { flex: 0 0 auto; font-family: var(--mono); font-size: 13px; color: var(--ink-2); }
+.hd-votes { flex: 0 0 auto; padding: 1px 6px; border: 2px solid var(--gold); color: var(--gold); font-family: var(--mono); font-size: 12px; font-weight: 700; }
+
+.hd .hd-pill {
+  flex: 0 0 auto;
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 12px !important;
+  border: 2px solid var(--teal-dim) !important;
+  color: var(--teal) !important;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.hd-pill:hover { border-color: var(--teal) !important; }
+.hd-pill.is-solid { min-width: 64px; background: var(--teal) !important; border-color: var(--teal) !important; color: #10231f !important; }
+.hd-pill.is-pressed { background: var(--teal-dim) !important; border-color: var(--teal-dim) !important; color: #10231f !important; }
+.hd-pill.is-waiting { background: #2b2412 !important; border-color: var(--gold) !important; color: var(--gold) !important; }
+.hd-pill .hd-key { border-color: var(--teal-dim); color: var(--teal); }
+.hd-pill.is-pressed .hd-key { border-color: #10231f; color: #10231f; }
+
+/* ---- Left: the speakers, and Homie ------------------------------------ */
+.hd-side { display: flex; flex-direction: column; min-height: 0; background: var(--bg-2); border-right: 2px solid var(--line); }
+.hd-zones { padding: 0 8px 8px; }
+.hd-zone {
+  position: relative;
+  width: 100%;
+  min-height: 56px;
+  display: flex !important;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 2px !important;
+  padding: 6px 8px 6px 10px !important;
+  border: 2px solid transparent !important;
+}
+.hd-zone .homie-icon { flex: 0 0 auto; }
+.hd-zone .hd-row-text b { font-size: 15px; }
+.hd-zone:hover, .hd-zone.is-pressed { background: var(--bg-3) !important; }
+.hd-zone.is-pressed { border-color: var(--teal) !important; }
+.hd-zone.is-here { background: var(--bg) !important; border-color: var(--teal-dim) !important; cursor: default; }
+.hd-zone.is-here .hd-row-text b { color: var(--teal); }
+/* "Tune in" shows under the pointer, over the end of the words, so the
+   words do not shuffle about as the pointer crosses the list. */
+.hd-zone .hd-pill { min-height: 28px; padding: 0 8px !important; font-size: 12px; }
+.hd-zone:not(.is-here):not(.is-asked) .hd-pill { position: absolute; right: 8px; top: 50%; margin-top: -14px; display: none !important; background: var(--bg-3) !important; }
+.hd-zone:not(.is-here):not(.is-asked):hover .hd-pill,
+.hd-zone:not(.is-here):not(.is-asked):focus-visible .hd-pill { display: inline-flex !important; }
+
+.hd-homie { flex: 0 0 auto; position: relative; padding: 12px 14px 0; border-top: 2px solid var(--line); }
+/* Room for four lines, so the list above does not move when he talks. The
+   bubble sits at the bottom of it, next to him. */
+.hd-say { height: 88px; display: flex; flex-direction: column; justify-content: flex-end; }
+.hd-bubble {
+  position: relative;
+  padding: 8px 10px;
+  background: var(--ink);
+  color: #1b1630;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.32;
+  font-weight: 600;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+  max-height: 88px;
+  overflow: hidden;
+}
+.hd-say::after { content: ""; display: block; flex: 0 0 8px; width: 16px; height: 8px; margin-left: 70px; background: var(--ink); }
+.hd-who { height: 24px; margin-top: 4px; padding: 0 8px; visibility: hidden; background: var(--gold); color: #2b2412; font-size: 13px; line-height: 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hd-who.is-on { visibility: visible; }
+.hd-who b { font-weight: 700; }
+.hd-homie .homie-sprite { margin: 0 auto 0 28px; }
+
+/* ---- Middle: one of four views ----------------------------------------- */
+.hd-main { position: relative; min-width: 0; min-height: 0; }
+.hd-view { position: absolute; left: 0; top: 0; right: 0; bottom: 0; display: none; flex-direction: column; padding: 24px 28px 20px; min-height: 0; }
+.hd-view.is-on { display: flex; }
+.hd-view > * { width: 100%; max-width: 960px; margin-left: auto; margin-right: auto; }
+
+.hd-untuned { justify-content: center; }
+.hd-untuned h2 { font-size: 30px; font-weight: 700; }
+.hd-untuned p { margin: 12px auto 0; max-width: 960px; color: var(--ink-2); font-size: 18px; line-height: 1.45; }
+
+/* Now playing */
+.hd-now { justify-content: center; }
+.hd-now-row { display: flex; align-items: center; gap: 32px; min-height: 0; }
+.hd-art { flex: 0 0 auto; width: min(24vw, 52vh, 420px); height: min(24vw, 52vh, 420px); border: 2px solid var(--line); background: var(--bg-3); }
+.hd-art .homie-art { width: 100%; height: 100%; }
+.hd-info { flex: 1 1 auto; min-width: 0; }
+.hd-chips { display: flex; flex-wrap: wrap; gap: 6px; min-height: 30px; }
+.hd-chip { flex: 0 1 auto; min-width: 0; padding: 3px 8px; border: 2px solid var(--line); color: var(--ink-2); font-size: 13px; font-weight: 600; letter-spacing: 0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hd-chip.is-teal { border-color: var(--teal-dim); color: var(--teal); }
+.hd-chip.is-gold { border-color: var(--gold); color: var(--gold); }
+.hd-chip.is-live { border-color: var(--coral); background: var(--coral); color: #2a0f0a; letter-spacing: 0.06em; text-transform: uppercase; }
+.hd-title {
+  margin: 14px 0 8px;
+  font-size: clamp(28px, 2.7vw, 50px);
+  line-height: 1.1;
+  font-weight: 700;
+  overflow: hidden;
+  /* Three lines, then an ellipsis. A title with no spaces still breaks. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+}
+.hd-artist { font-size: clamp(19px, 1.6vw, 28px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hd-album { margin-top: 6px; font-size: clamp(15px, 1.1vw, 19px); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Nothing playing: things to start from */
+.hd-picks { flex: 0 1 auto; min-height: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; align-content: start; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.hd-picks .hd-empty { grid-column: 1 / -1; padding: 8px 0; font-size: 17px; }
+.hd-pick { height: 92px; display: flex !important; align-items: center; gap: 14px; padding: 0 12px !important; background: var(--bg-2) !important; border: 2px solid var(--line) !important; min-width: 0; }
+.hd-pick:hover { border-color: var(--teal-dim) !important; background: var(--bg-3) !important; }
+.hd-pick.is-pressed { border-color: var(--teal) !important; background: var(--line) !important; }
+.hd-pick .homie-art { flex: 0 0 64px; width: 64px; height: 64px; }
+.hd-pick > div { flex: 1 1 auto; min-width: 0; }
+.hd-pick b { display: block; font-size: 18px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hd-pick span { display: block; font-size: 14px; line-height: 18px; max-height: 36px; overflow: hidden; color: var(--ink-2); }
+.hd-pick em { display: none; font-style: normal; }
+.hd-pick.is-starting { border-color: var(--gold) !important; background: #2b2412 !important; }
+.hd-pick.is-starting span { display: none; }
+.hd-pick.is-starting em { display: inline-flex; align-items: center; gap: 8px; margin-top: 6px; padding: 3px 8px; background: var(--gold); color: #2b2412; font-size: 14px; font-weight: 700; }
+.hd-pick.is-soft { opacity: 0.4; }
+.hd-idle.is-starting .hd-head h2 { color: var(--gold); }
+.hd-idle.is-starting .hd-howto { opacity: 0.4; }
+.hd-howto { flex: 0 0 auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-top: 18px; }
+.hd-how { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 2px dashed var(--line); color: var(--ink-2); font-size: 14px; line-height: 1.5; }
+.hd-how .homie-icon { flex: 0 0 auto; margin-top: 3px; opacity: 0.8; }
+
+/* Search results */
+.hd-results.is-soft .hd-pill:not(.is-waiting) { opacity: 0.4; }
+.hd-note { margin: 0 0 8px; padding: 9px 12px; border: 2px solid var(--coral); background: #2d1814; color: var(--ink); font-size: 15px; font-weight: 600; line-height: 1.35; }
+.hd-lowered { padding: 12px 14px; border: 2px solid var(--gold); background: #2b2412; color: var(--gold); }
+.hd-lowered b { display: block; font-size: 18px; }
+.hd-lowered span { display: block; margin-top: 2px; font-size: 14px; color: #d9c58a; }
+
+/* ---- Right: up next ------------------------------------------------------ */
+.hd-queue { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 2px solid var(--line); }
+.hd-queue .hd-list { padding: 0 8px 8px; }
+/* "Play now" takes the place of the length under the pointer, or when the
+   Tab key is on it. */
+.hd-row .hd-act { display: none !important; min-height: 30px; }
+.hd-row:hover .hd-act, .hd-row:focus-within .hd-act, .hd-row.is-starting .hd-act { display: inline-flex !important; }
+.hd-queue .hd-row:hover .hd-row-meta, .hd-queue .hd-row:focus-within .hd-row-meta, .hd-queue .hd-row.is-starting .hd-row-meta { display: none; }
+.hd-adding { display: flex; align-items: center; gap: 8px; min-height: 46px; margin-bottom: 2px; padding: 6px 10px; border: 2px dashed var(--gold); color: var(--gold); font-size: 14px; font-weight: 600; }
+.hd-adding span { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---- Bottom: the controls ------------------------------------------------ */
+.hd-bar { grid-column: 1 / -1; display: flex; align-items: center; min-width: 0; background: var(--bg-2); border-top: 2px solid var(--line); }
+.hd-mini { flex: 0 0 var(--hd-side); min-width: 0; display: flex; align-items: center; gap: 12px; padding: 0 12px 0 14px; }
+.hd-mini-art { flex: 0 0 60px; width: 60px; height: 60px; border: 2px solid var(--line); background: var(--bg-3); }
+.hd-mini-art .homie-art { width: 56px; height: 56px; }
+.hd-mini-text { flex: 1 1 auto; min-width: 0; }
+.hd-mini-text b { display: block; font-size: 16px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hd-mini-text span { display: block; font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.hd-transport { flex: 0 0 auto; display: flex; gap: 8px; padding: 0 20px 0 8px; }
+.hd-btn { width: 52px; height: 52px; display: flex !important; align-items: center; justify-content: center; background: var(--bg-3) !important; border: 2px solid var(--line) !important; }
+.hd-btn:hover { border-color: var(--ink-3) !important; }
+.hd-btn.is-pressed, .hd-btn.is-busy { background: var(--line) !important; }
+.hd-btn.is-main { width: 68px; background: var(--teal) !important; border-color: var(--teal) !important; color: #10231f !important; }
+.hd-btn.is-main.is-pressed, .hd-btn.is-main.is-busy { background: var(--teal-dim) !important; border-color: var(--teal-dim) !important; }
+.hd-btn.is-main.is-waiting { background: #2b2412 !important; border-color: var(--gold) !important; color: var(--gold) !important; }
+.hd-btn.is-dim .homie-icon { opacity: 0.3; }
+.hd-bar.is-off .hd-btn { opacity: 0.4; cursor: default; }
+
+.hd-track { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 12px; }
+.hd-time { flex: 0 0 44px; font-family: var(--mono); font-size: 13px; color: var(--ink-2); text-align: right; }
+.hd-time.is-left { flex-basis: 52px; text-align: left; }
+.hd-progress { flex: 1 1 auto; min-width: 0; height: 10px; background: var(--bg-3); }
+.hd-progress i { display: block; height: 10px; width: 0; background: var(--teal); }
+.hd-bar.is-paused .hd-progress i { background: var(--ink-3); }
+.hd-track.is-off .hd-progress { background: var(--bg-3); opacity: 0.5; }
+/* Live radio: no bar and no time left, just a marker and a count up. */
+.hd-live { display: none; flex: 1 1 auto; min-width: 0; align-items: center; gap: 10px; font-family: var(--mono); font-size: 14px; color: var(--ink-2); white-space: nowrap; overflow: hidden; }
+.hd-live b { flex: 0 0 auto; padding: 3px 8px; background: var(--coral); color: #2a0f0a; font-family: var(--font); font-size: 13px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+.hd-live span { overflow: hidden; text-overflow: ellipsis; }
+/* What is on its way, where the track bar is. */
+.hd-starting { display: none; flex: 1 1 auto; min-width: 0; align-items: center; gap: 10px; height: 38px; padding: 0 10px; border: 2px solid var(--gold); background: #2b2412; color: var(--gold); font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; }
+.hd-starting b { flex: 0 0 auto; padding: 2px 8px; background: var(--gold); color: #2b2412; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+.hd-starting span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+.hd-vol { flex: 0 0 var(--hd-queue); min-width: 0; position: relative; align-self: stretch; display: flex; align-items: center; gap: 12px; padding: 0 16px 0 24px; }
+.hd-vol.is-hot { background: var(--bg-3); }
+.hd-vol.is-ducked { background: #2b2412; }
+.hd-vol .homie-icon { flex: 0 0 auto; }
+.hd-volnum { flex: 0 0 36px; font-family: var(--mono); font-size: 18px; font-weight: 700; text-align: right; }
+.hd-vol.is-loud .hd-volnum { color: var(--coral); }
+.hd-vol-note { position: absolute; left: 24px; right: 16px; top: 8px; color: var(--gold); font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hd-vol-note:empty { display: none; }
+.hd-range {
+  --v: 40%;
+  --fill: var(--teal);
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.hd-vol.is-loud .hd-range { --fill: var(--coral); }
+.hd-vol.is-ducked .hd-range { --fill: var(--gold); }
+.hd-range::-webkit-slider-runnable-track { height: 10px; background: linear-gradient(to right, var(--fill) 0, var(--fill) var(--v), var(--line) var(--v), var(--line) 100%); }
+.hd-range::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 12px; height: 26px; margin-top: -8px; border: 0; border-radius: 0; background: var(--ink); }
+.hd-range::-moz-range-track { height: 10px; background: var(--line); }
+.hd-range::-moz-range-progress { height: 10px; background: var(--fill); }
+.hd-range::-moz-range-thumb { width: 12px; height: 26px; border: 0; border-radius: 0; background: var(--ink); }
+.hd-bar.is-off .hd-range { opacity: 0.4; }
+
+/* ---- Wider and narrower windows ------------------------------------------ */
+@media (min-width: 1400px) {
+  .hd { --hd-side: 300px; }
+  .hd-legend { display: flex; }
+  .hd-tuned { margin-left: 0; }
+}
+/* About 1024 wide: narrower side columns, and the artwork above the words. */
+@media (max-width: 1239px) {
+  .hd { --hd-side: 256px; }
+  .hd-view { padding: 20px 22px 16px; }
+  .hd-now-row { flex-direction: column; align-items: flex-start; gap: 18px; }
+  .hd-art { width: min(40vh, 300px); height: min(40vh, 300px); }
+  .hd-info { width: 100%; flex: 0 1 auto; }
+  .hd-title { margin-top: 10px; -webkit-line-clamp: 2; }
+  .hd-mic small { display: none; }
+  .hd-transport { padding-right: 14px; }
+}
+/* A short window: less air, so the lists keep their room. */
+@media (max-height: 799px) {
+  .hd-say { height: 70px; }
+  .hd-bubble { max-height: 70px; }
+}
+@media (max-height: 699px) {
+  .hd { grid-template-rows: 56px minmax(0, 1fr) 76px; }
+  .hd-art { width: min(32vh, 24vw, 240px); height: min(32vh, 24vw, 240px); }
+  .hd-title { -webkit-line-clamp: 2; }
+  .hd-howto { display: none; }
+}
+
+/* ======================================================================
+   Add a Car Thing (setup.js): the guided flow that turns a stock Car Thing
+   into a panel. It covers the desktop page while it is open: the steps and
+   Homie on the left, one thing to do on the right.
+   ====================================================================== */
+
+/* The way in, beside the name at the top of the desktop page. */
+.hd .hd-add {
+  flex: 0 0 auto;
+  margin-left: auto;
+  margin-right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  border: 2px solid var(--teal-dim);
+  color: var(--teal);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+.hd .hd-add:hover { border-color: var(--teal); }
+.hd .hd-add.is-pressed { background: var(--bg-3); border-color: var(--teal); }
+@media (max-width: 1239px) {
+  .hd-brand { gap: 8px; padding-left: 14px; font-size: 18px; }
+  .hd .hd-add { margin-right: 6px; padding: 0 8px; gap: 6px; font-size: 12px; }
+}
+/* Nothing underneath needs painting, or the Tab key, while the flow is up. */
+.hd.is-setup > :not(.hw) { visibility: hidden; }
+
+.hw {
+  position: absolute;
+  left: 0; top: 0; right: 0; bottom: 0;
+  z-index: 40;
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  grid-template-rows: 64px minmax(0, 1fr) auto auto;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 17px;
+  line-height: 1.5;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.hw[hidden], .hw [hidden] { display: none !important; }
+.hw * { box-sizing: border-box; }
+.hw button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; text-align: left; -webkit-user-select: none; user-select: none; }
+.hw button:focus { outline: none; }
+.hw button:focus-visible, .hw select:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.hw h1:focus { outline: none; }
+
+.hw-top { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; padding: 0 16px 0 20px; background: var(--bg-2); border-bottom: 2px solid var(--line); min-width: 0; }
+.hw-brand { flex: 0 0 auto; display: flex; align-items: center; gap: 12px; font-size: 20px; font-weight: 700; }
+.hw-badge { flex: 0 1 auto; min-width: 0; padding: 3px 10px; border: 2px solid var(--gold); color: var(--gold); font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hw .hw-close { flex: 0 0 auto; margin-left: auto; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border: 2px solid var(--teal-dim); color: var(--teal); font-size: 14px; font-weight: 700; white-space: nowrap; }
+.hw .hw-close .hd-key { border-color: var(--teal-dim); color: var(--teal); }
+.hw .hw-close:hover { border-color: var(--teal); }
+.hw .hw-close.is-pressed { background: var(--bg-3); }
+.hw .hw-close:disabled { border-color: var(--line); color: var(--ink-3); cursor: default; }
+.hw .hw-close:disabled .hd-key { border-color: var(--line); color: var(--ink-3); }
+
+/* ---- Left: where you are, and Homie ------------------------------------ */
+.hw-side { display: flex; flex-direction: column; min-height: 0; background: var(--bg-2); border-right: 2px solid var(--line); }
+.hw-steps { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin: 0; padding: 16px 14px 8px; list-style: none; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.hw-steps li { display: flex; align-items: center; gap: 12px; height: 38px; padding: 0 8px; border: 2px solid transparent; color: var(--ink-3); font-size: 15px; font-weight: 600; -webkit-user-select: none; user-select: none; }
+.hw-steps i { flex: 0 0 24px; height: 24px; border: 2px solid var(--line); font-family: var(--mono); font-size: 13px; font-style: normal; line-height: 20px; text-align: center; }
+.hw-steps li.is-done { color: var(--ink-2); }
+.hw-steps li.is-done i { border-color: var(--teal-dim); background: var(--teal-dim); color: #10231f; font-size: 0; }
+.hw-steps li.is-done i::after { content: "\2713"; font-size: 14px; font-weight: 700; }
+.hw-steps li.is-on { border-color: var(--teal-dim); background: var(--bg); color: var(--ink); }
+.hw-steps li.is-on i { border-color: var(--teal); color: var(--teal); }
+.hw-homie { flex: 0 0 auto; padding: 12px 14px 0; border-top: 2px solid var(--line); -webkit-user-select: none; user-select: none; }
+.hw-say { height: 92px; display: flex; flex-direction: column; justify-content: flex-end; }
+.hw-say::after { content: ""; display: block; flex: 0 0 8px; width: 16px; height: 8px; margin-left: 70px; background: var(--ink); }
+.hw-bubble { padding: 8px 10px; background: var(--ink); color: #1b1630; font-family: var(--mono); font-size: 14px; line-height: 1.32; font-weight: 600; overflow-wrap: break-word; word-wrap: break-word; max-height: 84px; overflow: hidden; }
+.hw-homie .homie-sprite { margin: 6px auto 0 28px; }
+
+/* ---- Right: one thing to do --------------------------------------------- */
+.hw-main { min-width: 0; min-height: 0; overflow-y: auto; padding: 28px 44px 32px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.hw-card { max-width: 760px; }
+.hw-count { color: var(--teal); font-size: 13px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; -webkit-user-select: none; user-select: none; }
+.hw-card h1 { margin: 6px 0 16px; font-size: 32px; line-height: 1.15; font-weight: 700; }
+.hw-card p { margin: 0 0 14px; }
+.hw-card p.hw-quiet { color: var(--ink-2); font-size: 15px; }
+.hw-card b { font-weight: 700; }
+.hw-waiting { display: flex; align-items: center; gap: 12px; color: var(--gold); font-weight: 600; }
+
+/* Numbered things to do, in order. */
+.hw-list { margin: 0 0 16px; padding: 0; list-style: none; counter-reset: hw-step; }
+.hw-list li { position: relative; min-height: 30px; margin: 0 0 10px; padding-left: 46px; counter-increment: hw-step; }
+.hw-list li::before { content: counter(hw-step); position: absolute; left: 0; top: 0; width: 30px; height: 30px; border: 2px solid var(--teal-dim); color: var(--teal); font-family: var(--mono); font-size: 15px; font-weight: 700; line-height: 26px; text-align: center; }
+/* What to have ready. */
+.hw-need { margin: 0 0 16px; padding: 0; list-style: none; }
+.hw-need li { display: flex; align-items: flex-start; gap: 16px; margin: 0 0 12px; padding: 12px 14px; background: var(--bg-2); border: 2px solid var(--line); }
+.hw-need .homie-icon { flex: 0 0 auto; margin-top: 3px; }
+
+.hw-note { margin: 0 0 16px; padding: 10px 14px; border: 2px solid var(--line); background: var(--bg-2); font-size: 16px; font-weight: 600; line-height: 1.4; }
+.hw-note.is-warn { border-color: var(--gold); background: #2b2412; color: var(--gold); }
+.hw-note.is-bad { border-color: var(--coral); background: #2d1814; }
+.hw-note .hw-btn { display: flex; margin-top: 10px; }
+
+/* The thing to press stays in reach however long the screen's words are. */
+.hw-actions { position: sticky; bottom: -32px; z-index: 1; display: flex; flex-wrap: wrap; gap: 12px; margin: 10px 0 -32px; padding: 14px 0 32px; background: var(--bg); }
+.hw-actions:empty { display: none; }
+.hw .hw-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 52px; padding: 0 22px; background: var(--bg-3); border: 2px solid var(--line); font-size: 17px; font-weight: 600; }
+.hw .hw-btn:hover { border-color: var(--ink-3); }
+.hw .hw-btn.is-pressed { background: var(--line); }
+.hw .hw-btn.is-main { background: var(--teal); border-color: var(--teal); color: #10231f; font-weight: 700; }
+.hw .hw-btn.is-main:hover { border-color: var(--ink); }
+.hw .hw-btn.is-main.is-pressed { background: var(--teal-dim); border-color: var(--teal-dim); }
+.hw .hw-btn.is-small { min-height: 34px; padding: 0 12px; background: none; border-color: var(--teal-dim); color: var(--teal); font-size: 14px; font-weight: 700; }
+.hw .hw-btn:disabled { opacity: 0.5; cursor: default; }
+
+/* An address to copy. */
+.hw-address { display: flex; align-items: center; gap: 10px; margin: 8px 0 14px; }
+.hw-address code { flex: 0 1 auto; min-width: 0; padding: 8px 12px; background: var(--bg-2); border: 2px solid var(--line); color: var(--teal); font-family: var(--mono); font-size: 15px; overflow-wrap: anywhere; }
+
+/* A copy or an install in progress. The bar moves when the numbers do: no
+   animation of its own. */
+.hw-progress { margin: 4px 0 18px; }
+.hw-progress-line { min-height: 28px; font-size: 19px; font-weight: 700; }
+.hw-bar { height: 18px; margin: 8px 0; background: var(--bg-3); }
+.hw-bar i { display: block; height: 18px; width: 0; background: var(--teal); }
+.hw-progress-sub { min-height: 22px; font-family: var(--mono); font-size: 14px; color: var(--ink-2); }
+
+/* The Car Thing from the front: four long buttons on top, the screen, the
+   knob. Drawn with boxes, like everything else. */
+.hw-thing { width: 380px; max-width: 100%; margin: 30px 0 16px; -webkit-user-select: none; user-select: none; }
+.hw-thing-top { display: flex; align-items: flex-end; gap: 10px; height: 20px; padding: 0 22px; }
+.hw-thing-top i { position: relative; flex: 1 1 0; height: 16px; background: var(--bg-3); border: 2px solid var(--line); border-bottom: 0; color: var(--ink-3); font-family: var(--mono); font-size: 11px; font-style: normal; font-weight: 700; line-height: 13px; text-align: center; }
+.hw-thing-top i.is-small { flex: 0 0 22px; }
+.hw-thing-top i.is-held { background: var(--gold); border-color: var(--gold); color: #2b2412; animation: hw-hold 1.6s steps(1, end) infinite; }
+.hw-thing-top i em { position: absolute; left: 50%; bottom: 100%; width: 60px; margin: 0 0 6px -30px; color: var(--gold); font-family: var(--font); font-size: 12px; font-style: normal; font-weight: 700; letter-spacing: 0.06em; line-height: 1.1; text-transform: uppercase; text-align: center; }
+.hw-thing-top i em::after { content: "\25BC"; display: block; font-size: 9px; }
+/* Pressed down, and up again: two stepped frames. */
+@keyframes hw-hold { 0% { height: 8px; font-size: 0; } 65% { height: 16px; font-size: 11px; } }
+.hw-thing-body { display: flex; align-items: center; gap: 14px; height: 150px; padding: 14px; background: var(--bg-2); border: 2px solid var(--line); }
+.hw-thing-screen { flex: 1 1 auto; align-self: stretch; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 10px; background: #000; border: 2px solid var(--line); color: var(--ink-3); font-size: 13px; }
+.hw-thing-screen.is-pair { background: var(--bg); color: var(--ink); }
+.hw-thing-screen.is-pair b { display: block; font-size: 15px; }
+.hw-thing-screen.is-pair span { display: inline-block; margin-top: 4px; padding: 1px 8px; background: var(--bg-3); color: var(--teal); font-family: var(--mono); font-size: 12px; }
+.hw-thing-knob { position: relative; flex: 0 0 88px; height: 88px; border: 2px solid var(--line); border-radius: 50%; background: var(--bg-3); }
+.hw-thing-knob::after { content: ""; position: absolute; left: 18px; top: 18px; right: 18px; bottom: 18px; border: 2px solid var(--line); border-radius: 50%; background: var(--bg-2); }
+.hw-thing-cable { position: relative; width: 6px; height: 26px; margin-left: 300px; background: var(--teal-dim); }
+.hw-thing-cable span { position: absolute; right: 16px; top: 8px; color: var(--teal); font-size: 13px; font-weight: 600; white-space: nowrap; }
+
+/* ---- Do not unplug --------------------------------------------------------
+   While a copy or an install is running, and while a new panel starts for
+   the first time, the whole page changes so nobody takes it for a screen
+   that can be left. The same look, in the same colours, as a panel's own
+   screen while it updates itself: an amber band across the top, a warm dark
+   background, an amber heading, a moving amber bar along the bottom. */
+.hw-band { display: none; position: absolute; left: 0; right: 0; top: 0; bottom: 0; padding: 0 12px; line-height: 62px; color: #1b1630; font-size: 27px; font-weight: 700; letter-spacing: 1px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-user-select: none; user-select: none; }
+.hw-working { display: none; grid-column: 1 / -1; position: relative; height: 16px; background: #3a2f18; overflow: hidden; }
+.hw-working i { position: absolute; top: 0; bottom: 0; width: 28%; background: #f0b860; animation: hw-working 1.7s linear infinite; }
+@keyframes hw-working { from { left: -28%; } to { left: 100%; } }
+
+.hw.is-hot { background: #1c1608; }
+.hw.is-hot .hw-top { position: relative; padding: 0 16px; background: #f0b860; border-bottom-color: #f0b860; }
+.hw.is-hot .hw-brand { display: none; }
+.hw.is-hot .hw-band { display: block; }
+.hw.is-hot .hw-working { display: block; }
+/* A rehearsal looks exactly as the real thing will: the step line and the
+   strip at the bottom still say it is one. */
+.hw.is-hot .hw-badge { display: none; }
+.hw.is-hot .hw-close { position: relative; z-index: 1; background: #f0b860; border-color: #1b1630; color: #1b1630; }
+.hw.is-hot .hw-close .hd-key { border-color: #1b1630; color: #1b1630; }
+/* Locked: a copy or an install is running, and there is no way out but Stop. */
+.hw.is-locked .hw-close { display: none; }
+/* The list of steps gives way to a bigger Homie. */
+.hw.is-hot .hw-side { justify-content: center; background: #241c0a; border-right-color: #3a2f18; }
+.hw.is-hot .hw-steps { display: none; }
+.hw.is-hot .hw-homie { padding-bottom: 12px; border-top: 0; }
+.hw.is-hot .hw-say { height: auto; min-height: 92px; }
+.hw.is-hot .hw-bubble { max-height: none; font-size: 15px; }
+.hw.is-hot .hw-homie .homie-sprite { margin: 6px auto 0; }
+.hw.is-hot .hw-main { display: flex; flex-direction: column; justify-content: center; }
+.hw.is-hot .hw-card { max-width: 900px; }
+.hw.is-hot .hw-count { color: #f0b860; }
+/* The largest words on the page. */
+.hw.is-hot .hw-card h1 { margin: 8px 0 6px; color: #f0b860; font-size: clamp(40px, 4.6vw, 68px); line-height: 1.04; }
+.hw.is-hot .hw-card p.hw-hot-sub { margin: 0 0 22px; font-size: clamp(20px, 1.9vw, 28px); line-height: 1.25; font-weight: 600; }
+.hw.is-hot .hw-bar { height: 22px; background: #3a2f18; }
+.hw.is-hot .hw-bar i { height: 22px; background: #f0b860; }
+.hw.is-hot .hw-progress-line { font-size: 21px; }
+.hw.is-hot .hw-progress-sub { color: #d9c58a; }
+.hw.is-hot .hw-note { border-color: #6b5627; background: #241c0a; color: var(--ink); }
+.hw.is-hot .hw-note.is-warn { border-color: #f0b860; color: #f0b860; }
+.hw.is-hot .hw-card p.hw-quiet { color: #d9c58a; }
+.hw.is-hot .hw-actions { background: #1c1608; }
+.hw.is-hot .hw-btn { background: #2b2412; border-color: #6b5627; }
+.hw.is-hot .hw-btn.is-main { background: #f0b860; border-color: #f0b860; color: #1b1630; }
+.hw.is-hot .hw-btn.is-main.is-pressed { background: #c9963f; border-color: #c9963f; }
+
+/* The pretend engine's switches. */
+.hw-rehearse { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 16px; background: #2b2412; border-top: 2px solid var(--gold); color: #d9c58a; font-size: 13px; -webkit-user-select: none; user-select: none; }
+.hw-rehearse b { color: var(--gold); letter-spacing: 0.06em; text-transform: uppercase; }
+.hw-rehearse label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.hw-rehearse select { height: 28px; max-width: 190px; padding: 0 6px; background: var(--bg); border: 2px solid #8a7434; border-radius: 0; color: var(--ink); font: inherit; }
+
+@media (max-width: 1239px) {
+  .hw { grid-template-columns: 256px minmax(0, 1fr); }
+  .hw-main { padding: 24px 28px 32px; }
+  .hw-card h1 { font-size: 28px; }
+}
+@media (max-height: 799px) {
+  .hw-steps { padding-top: 10px; }
+  .hw-steps li { height: 32px; font-size: 14px; }
+  .hw-say { height: 76px; }
+  .hw-bubble { font-size: 13px; max-height: 70px; }
+}
+.reduced-motion .hw-thing-top i.is-held { animation: none; }
+/* With motion reduced the bar along the bottom is there, and still. */
+.reduced-motion .hw-working i { animation: none; left: 0; width: 100%; }
+@media (prefers-reduced-motion: reduce) {
+  .hw-thing-top i.is-held { animation: none; }
+  .hw-working i { animation: none; left: 0; width: 100%; }
 }

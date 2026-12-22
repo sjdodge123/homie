@@ -23,6 +23,7 @@
 <script src="js/characters.js"></script>
 <script src="js/state.js"></script>
 <script src="js/art.js"></script>
+<script src="js/press.js"></script>
 <script src="js/mock-hub.js"></script>
 <script src="js/hub-client.js"></script>
 <script src="js/open-hub.js"></script>
@@ -30,6 +31,19 @@
 <script src="js/homie.js"></script>
 <script src="js/screensaver.js"></script>
 <script src="js/board.js"></script>
+<!-- The animation library (anim/README.md): the screensaver and Homie's
+     reactions take their moves from it. Without it they use the basic set. -->
+<script src="anim/engine.js"></script>
+<script src="anim/art.js"></script>
+<script src="anim/moves.js"></script>
+<script src="anim/lib-dance.js"></script>
+<script src="anim/lib-idle.js"></script>
+<script src="anim/lib-sleep.js"></script>
+<script src="anim/lib-react.js"></script>
+<script src="anim/picker.js"></script>
+<script>
+  if (window.Homie && Homie.anim) Homie.anim.install({ reactions: true });
+</script>
 <script>
   // Served by the hub, this talks to the real music system; opened from a
   // file, or with ?mock=1, it runs the pretend one (see js/open-hub.js).

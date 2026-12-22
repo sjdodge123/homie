@@ -163,6 +163,19 @@
     <label>Character <select id="character"></select></label>
     <label><input id="reduced" type="checkbox"> Reduced motion</label>
     <p class="hx-note">Reduced motion also follows the system setting. Each mood then holds one still pose instead of animating.</p>
+    <label>A speaker starting <select id="startup">
+      <option value="0">begins at once</option>
+      <option value="4000">takes 4 seconds to wake</option>
+      <option value="stall">never begins (gives up after 8 seconds)</option>
+    </select></label>
+    <p class="hx-note">A real speaker can take several seconds to begin. With a slow one chosen, press Stop (under Playback), then press a pick, play, or a song in up next: the press is marked at once, the screen says what is starting, and the other choices wait.</p>
+    <label>Adding a song <select id="adding">
+      <option value="0">is answered at once</option>
+      <option value="5000">takes 5 seconds</option>
+      <option value="refuse">is refused</option>
+      <option value="silent">is never answered (gives up after 8 seconds)</option>
+    </select></label>
+    <p class="hx-note">The hub answers an add only when the music system has taken the song. With a slow one chosen and music playing, search (hold Preset 4) and tap a result, or add one from the phone: it says &ldquo;Adding&rdquo; until the answer, then shows the new row in up next, or says why it was not added.</p>
     <div class="hx-row">
       <button type="button" data-act="saver">Screensaver now</button>
       <span id="saver-out" class="hx-note"></span>
@@ -180,6 +193,7 @@
 <script src="js/characters.js"></script>
 <script src="js/state.js"></script>
 <script src="js/art.js"></script>
+<script src="js/press.js"></script>
 <script src="js/input.js"></script>
 <script src="js/mock-hub.js"></script>
 <script src="js/dance-styles.js"></script>
@@ -188,6 +202,19 @@
 <script src="js/panel.js"></script>
 <script src="js/board.js"></script>
 <script src="js/phone.js"></script>
+<!-- The animation library (anim/README.md): the screensaver and Homie's
+     reactions take their moves from it. Without it they use the basic set. -->
+<script src="anim/engine.js"></script>
+<script src="anim/art.js"></script>
+<script src="anim/moves.js"></script>
+<script src="anim/lib-dance.js"></script>
+<script src="anim/lib-idle.js"></script>
+<script src="anim/lib-sleep.js"></script>
+<script src="anim/lib-react.js"></script>
+<script src="anim/picker.js"></script>
+<script>
+  if (window.Homie && Homie.anim) Homie.anim.install({ reactions: true });
+</script>
 <script src="js/harness.js"></script>
 </body>
 </html>

@@ -337,7 +337,8 @@
         var e = s.event, was = prev.event;
         var happened = e && (!was || was.seq !== e.seq) && e.type !== 'volume' && e.type !== 'voice';
         var changedSong = (s.track ? s.track.id : '') !== (prev.track ? prev.track.id : '');
-        if (happened || changedSong) { wake(); return; }
+        var starting = !!s.starting && !prev.starting;   // somebody has just asked for music
+        if (happened || changedSong || starting) { wake(); return; }
       }
       if (!active) return;
       words();

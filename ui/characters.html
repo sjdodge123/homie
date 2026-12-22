@@ -64,9 +64,10 @@
     ['danceCountry', 'Country'], ['danceChill', 'Chill'], ['danceKids', 'Kids'], ['danceFestive', 'Festive'], ['sleep', 'Asleep'], ['listen', 'Listening'],
     ['think', 'Searching'], ['knob', 'Knob'], ['volUp', 'Louder'], ['volDown', 'Quieter'],
     ['loud', 'Too loud'], ['skip', 'Skip'], ['cheer', 'Song added'], ['boost', 'Boosted'],
-    ['greet', 'Tuned in'], ['hark', 'Voice opens'], ['wake', 'Wake']
+    ['greet', 'Tuned in'], ['hark', 'Voice opens'], ['wake', 'Wake'],
+    ['warm', 'Starting'], ['oops', "Wouldn't start"]
   ];
-  var LOOPS = { idle: 1, dance: 1, sleep: 1, listen: 1, think: 1 };
+  var LOOPS = { idle: 1, dance: 1, sleep: 1, listen: 1, think: 1, warm: 1 };
   Object.keys(S.ANIMS).forEach(function (k) { if (S.ANIMS[k].beat) LOOPS[k] = 1; });
   var bpm = 110;
   var dancers = [];

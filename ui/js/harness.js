@@ -239,6 +239,20 @@
   });
 
   // The firmware's hook: show that it fires.
+  /* How long the pretend speakers take to begin playing. */
+  $('startup').addEventListener('change', function () {
+    var v = this.value;
+    house.startup(v === 'stall' ? { ms: 0, outcome: 'stall', stallMs: 8000 } : { ms: Number(v), outcome: 'ok' });
+  });
+
+  /* How the pretend hub answers when a song is added to a playing speaker. */
+  $('adding').addEventListener('change', function () {
+    var v = this.value;
+    house.adding(v === 'refuse' ? { ms: 1500, outcome: 'refuse' }
+      : v === 'silent' ? { ms: 0, outcome: 'silent', waitMs: 8000 }
+      : { ms: Number(v), outcome: 'ok' });
+  });
+
   H.onScreensaver(function (on) { $('saver-out').textContent = 'Homie.onScreensaver(' + on + ')'; });
 
   // Preset 4 on the harness is a real hold: down starts listening, up ends it.

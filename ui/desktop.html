@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Homie</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="css/homie.css">
+<style>
+  html, body { margin: 0; height: 100%; background: #15121f; overflow: hidden; }
+  #desktop { width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<!-- Homie in a laptop or desktop window, for a mouse and a keyboard: the
+     speakers, what is playing, up next, search and Homie, all on one screen.
+     Space plays and pauses, the arrow keys change the volume, / goes to the
+     search box and Escape leaves it. desktop.html?label=Study%20laptop names
+     this screen to the hub. "Add a Car Thing" at the top (or
+     desktop.html?setup=1) is the guided way to turn a stock Car Thing into
+     a panel. -->
+<div id="desktop"></div>
+
+<script src="js/sprites.js"></script>
+<script src="js/characters.js"></script>
+<script src="js/state.js"></script>
+<script src="js/art.js"></script>
+<script src="js/press.js"></script>
+<script src="js/mock-hub.js"></script>
+<script src="js/hub-client.js"></script>
+<script src="js/open-hub.js"></script>
+<script src="js/dance-styles.js"></script>
+<script src="js/recorder.js"></script>
+<script src="js/homie.js"></script>
+<script src="js/adding.js"></script>
+<!-- Add a Car Thing: the guided flow, and the USB engine it drives. The real
+     engine (js/flasher.js, Homie.flasher) goes on the line before the
+     pretend one when it exists; the pretend one then stands aside unless the
+     address asks for it with ?flasher=mock. Until then the flow is a
+     rehearsal, and says so on every screen. -->
+<script src="js/setup.js"></script>
+<script src="js/flasher-mock.js"></script>
+<script src="js/desktop.js"></script>
+<!-- The animation library (anim/README.md): Homie's reactions take their
+     moves from it. Without it they use the basic set. -->
+<script src="anim/engine.js"></script>
+<script src="anim/art.js"></script>
+<script src="anim/moves.js"></script>
+<script src="anim/lib-dance.js"></script>
+<script src="anim/lib-idle.js"></script>
+<script src="anim/lib-sleep.js"></script>
+<script src="anim/lib-react.js"></script>
+<script src="anim/picker.js"></script>
+<script>
+  if (window.Homie && Homie.anim) Homie.anim.install({ reactions: true });
+</script>
+<script>
+  // Served by the hub, this talks to the real music system; opened from a
+  // file, or with ?mock=1, it runs the pretend one (see js/open-hub.js).
+  // Like a panel, it is a shared screen with no person's name, and it
+  // remembers which speaker it was tuned in to.
+  var root = document.getElementById('desktop');
+  var saved = null;
+  try { saved = localStorage.getItem('homie.zone'); } catch (e) { /* no storage */ }
+  var named = /[?&]label=([^&]+)/.exec(location.search);
+  var label = 'Desktop';
+  try { if (named) label = decodeURIComponent(named[1]).slice(0, 40); } catch (e) { /* keep the default */ }
+  Homie.sprites.motion.apply();
+  Homie.openHub({ label: label, kind: 'panel', name: null, zone: saved || null, splash: root }, function (hub) {
+    var last = saved || '';
+    var shown = '';
+    function follow(s) {
+      // The song goes in the tab's title, so it can be read from another tab.
+      var song = s.track && s.playback !== 'stopped' ? String(s.track.title || '') : '';
+      if (song.length > 60) song = song.slice(0, 59) + '\u2026';
+      var title = song ? song + ' \u00b7 Homie' : 'Homie';
+      if (title !== shown) { shown = title; document.title = title; }
+      // Only what the hub has confirmed: a dropped connection must not make
+      // this screen forget its speaker.
+      var now = s.zone ? s.zone.id : '';
+      if (!s.connected || now === last) return;
+      last = now;
+      try { localStorage.setItem('homie.zone', now); } catch (e) { /* no storage */ }
+    }
+    hub.store.subscribe(follow);
+    follow(hub.store.get());
+    Homie.mountDesktop(root, hub, {
+      // Where the hub hands out the Car Thing installer (meta.json and its
+      // images). A setting here, never taken from the address: what gets
+      // written to a Car Thing must not be something a link can choose.
+      installerBase: '/homie/firmware/installer/',
+      // desktop.html?setup=1 opens Add a Car Thing straight away.
+      setup: /[?&]setup=1(&|$)/.test(location.search)
+    });
+  });
+</script>
+</body>
+</html>

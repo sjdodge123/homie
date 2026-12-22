@@ -26,9 +26,11 @@ python3 -m http.server 8377 --bind 127.0.0.1
 | `panel.html` | The bare panel and nothing else. This is the page a device would load. It starts on the tune-in screen and remembers the speaker. `?label=Hall%20panel` names the panel to the hub. The mouse pointer is hidden; `?pointer=1` brings it back on a desktop. |
 | `phone.html` | The bare phone layout, portrait. `?name=Sam` sets whose phone it is. |
 | `board.html` | The bare big-screen board, filling the window. `?zone=kitchen` picks the speaker; without it the board shows a speaker that is playing. The mouse pointer is hidden here too (`?pointer=1`). |
+| `desktop.html` | Homie in a laptop or desktop window, for a mouse and a keyboard: speakers, now playing, up next, typed and spoken search and Homie on one screen. Space plays and pauses, the arrow keys change the volume, `/` goes to search and Escape leaves it. It remembers the speaker. `?label=Study%20laptop` names it to the hub. **Add a Car Thing** at the top (or `?setup=1`) is the guided way to turn a stock Car Thing into a panel over USB. See "The desktop page" and "Add a Car Thing" below. |
 
 `panel.html`, `phone.html` and `board.html` use the real hub when there is one
 and the mock otherwise. `index.html` always uses the mock.
+`desktop.html` chooses the same way.
 
 The character in use is Dot. Add `?character=gable` (or `hut`, `aerial`,
 `cottage`, `tin`) to any page to try another take. The default is one line
@@ -91,6 +93,7 @@ mock-hub.js ───┘    one per screen      mood, dance style (dance-styles.
   (pretend)                 │           reaction, line, name tag
        ▲                    ├──▶ panel.js   800 x 480, takes input (input.js)
   open-hub.js picks         ├──▶ phone.js   portrait, touch only
+                            ├──▶ desktop.js a laptop window, mouse and keyboard
                             └──▶ board.js   TVs and smart displays, display only
 ```
 
@@ -156,6 +159,83 @@ goes over the wire is in that one file:
   "Voice search is not set up yet" instead of "nothing heard". If the hub
   sends `voice.reason` itself, that is used. Normally it does not come to
   this: `/homie/health` says `"voice": false` and the button is greyed.
+
+### A press is answered at once
+
+A panel is a slow computer on a slow link, and a speaker can take several
+seconds to wake and begin a stream. Nothing on a screen waits for either
+before it shows that a press was felt.
+
+- **Pressed.** Every button lights the moment a finger lands, and stays lit
+  long enough to be seen (`js/press.js`, class `is-pressed`). A hardware
+  button lights its label on the screen. Pause and skip stay lit (`is-busy`)
+  until the playback or the song changes.
+- **Homie reacts.** For a skip he dashes at the press, not when the hub
+  reports it (`homie.anticipate`), and the hub's report of the same thing is
+  not played a second time.
+- **Starting.** Anything that starts music sets `state.starting`
+  (`{ title, by, at }`, see `hub/PROTOCOL.md`, "Starting something"): a pick,
+  play, a song chosen from up next, and the first song added to a quiet
+  speaker, by typing or by voice. The real hub client sets it on the press
+  itself, before the hub has answered, and the hub's own value takes over
+  when it arrives. While it is set:
+  - the panel marks what was pressed ("Starting" on the pick, the queue row
+    or the play button), says "Starting <title>" in the heading, and on now
+    playing puts it where the progress bar is
+  - the other picks and rows are softened, and a second press does not start
+    something else: Homie says "Hang on. The speaker is waking up."
+  - Homie taps his foot while his light comes on a step at a time (the
+    `warm` mood) and says "Starting <title>…", or "<name> is starting
+    <title>…" when somebody else pressed. After nine seconds he says "Still
+    waking the speaker. Hang on…"
+  - the phone shows it under the song and makes its play and Add buttons
+    wait; the board shows it and wakes from its screensaver
+- **Begun.** When the music begins the screens go to now playing as before.
+- **Never began.** On a `stalled` event (the hub gives up after 25 seconds),
+  or when the hub answers the command with an error, Homie shakes his head
+  and says "That one wouldn't start. Try again or pick another." and the
+  choices come back. An error with its own sentence ("Nothing to play yet.
+  Pick something first.") is said as the hub wrote it. If the connection
+  drops meanwhile, the start ends quietly and Homie says he cannot find the
+  music.
+
+In the demo, "A speaker starting" under Options makes the pretend speakers
+slow or makes them never begin. The pretend hub is slow by default (below).
+
+### Adding a song says what happened
+
+The hub replies to `enqueue` and `voicePick` only once the music system has
+taken the song, which for a streaming song can be ten seconds or more. So an
+add is the one command given a long wait (25 seconds, `ADD_WAIT_MS` in
+`js/hub-client.js`), and from the press until the answer `state.adding`
+(`{ title, at }`, this screen's own) says what is on its way. Both commands
+take a callback that hears how it went.
+
+- **One press.** On the panel, one tap anywhere on a search result adds it;
+  so does the knob on the highlighted one. On the phone it is the row's Add
+  button.
+- **Adding.** The row (or button) says "Adding" with moving dots until the
+  hub answers. The others are softened, and another press adds nothing:
+  Homie says "Hang on. That one is being added." He says "Adding <title>…",
+  and after eight seconds "Still adding <title>. Hang on…". The panel's
+  results do not close by themselves meanwhile.
+- **Worked.** The screen goes to up next, which says "Adding <title>" (the
+  heading on the panel, a dashed line at the end of the list on the phone)
+  until the hub's `added` event arrives. The new row is then marked and
+  scrolled into view, and Homie says "Added <title>. Nice pick." The event
+  names the row with `qid`; when it is null the row is looked for by title,
+  and if it is not found the screen simply stops saying "Adding".
+  On a quiet speaker the song is played instead of queued, so the screen
+  follows "Starting" above to now playing.
+- **Refused.** The results stay up, the row goes back to "Add to queue", and
+  a line above the results says "Not added." followed by the hub's own
+  sentence. Homie shakes his head and says the same.
+- **No answer in time.** The same, with "No answer yet. It may still be
+  added, so check up next before trying again." If the song does turn up
+  within a minute, its row is still marked and the line is taken down.
+
+In the demo, "Adding a song" under Options makes the pretend hub slow, makes
+it refuse, or makes it never answer. The pretend hub's switches are below.
 
 ### Voice search
 
@@ -279,7 +359,7 @@ node dev/fake-hub.js
 ```
 
 Then open `http://127.0.0.1:8378/panel.html` (or `phone.html?name=Sam`, or
-`board.html`). It is awkward on purpose: its clock is about 400 days out,
+`board.html`). `desktop.html` works there too. It is awkward on purpose: its clock is about 400 days out,
 titles are long, genres and tempo are mostly missing, one song is live radio
 with no length, one picture is broken and one is slow, there are nineteen speakers on a panel
 (twenty on a phone) and most refuse to be tuned in to. Voice search follows
@@ -290,6 +370,22 @@ the next one, `hear=nothing` is silence). The recording is only measured, in
 to disk. The switches at the top of the file change all of this while it
 runs, for example `/fake/drop` to cut every connection, `/fake/set?voice=off`,
 `/fake/set?picks=0`, `/fake/set?queue=1` or `/fake/guest?do=add&name=Priya`.
+
+Its speakers take three seconds to begin playing, so the "starting" state is
+always seen. `/fake/set?startMs=8000` makes that longer and `startMs=0` makes
+it immediate. `/fake/set?start=stall&stallMs=5000` makes the next starts never
+begin and give up after five seconds with a `stalled` event;
+`/fake/set?start=refuse` makes the music system refuse them with an error
+reply; `/fake/set?start=ok` puts it back. `/fake/guest?do=stop&zone=downstairs`
+quietens a speaker so there is something to start.
+
+It answers an add to a playing speaker after two seconds, and the row with
+its `added` event follows a second later, as the real hub's do.
+`/fake/set?addMs=12000` and `addedMs=3000` change those; `addQid=0` makes the
+event not name the row; `/fake/set?add=refuse` makes the music system refuse
+adds with an error reply, `add=silent` never answers them (the screen gives up
+after 25 seconds), and `add=ok` puts it back. A second add from a screen that
+already has one in flight is refused.
 
 The built-in browser of some tools blocks the microphone. To try recording
 without one, start Chrome with a pretend microphone:
@@ -306,6 +402,249 @@ panel shows a tune-in screen until one is chosen, the phone a tune-in sheet,
 and both show the speaker's name. A phone is also offered its own speaker.
 The mock has four invented speakers: Downstairs, Kitchen, Playground and This
 phone.
+
+### The desktop page
+
+`desktop.html` (`js/desktop.js`, styles under "Desktop" in `css/homie.css`,
+classes `hd-*`) is for a window about 1024 to 1920 wide. It does what the
+panel does, but a desktop has the room to show it all at once, so nothing
+takes turns on the screen and nothing needs a knob:
+
+| Where | What |
+| --- | --- |
+| Top | The search box, the microphone button and the name of the speaker tuned in to. |
+| Left | Every speaker. One click tunes in; the one this screen is on is marked "Tuned in". Homie stands underneath, with his speech bubble and the name tag. |
+| Middle | Now playing with its artwork. When nothing is playing, the suggested picks. While somebody is searching, the results. Before a speaker is chosen, a line saying to choose one. |
+| Right | Up next. "Play now" shows on a row under the pointer (or when the Tab key reaches it). A row that was just added is outlined and scrolled into view. |
+| Bottom | Previous, play or pause, skip, the track bar and the volume slider. Always there, whatever the middle is showing. |
+
+Keyboard:
+
+| Key | What it does |
+| --- | --- |
+| Space | Play or pause. |
+| Arrow keys | Volume: up and right louder, down and left softer, two at a time like a click of the panel's knob. The mouse wheel over the volume does the same. |
+| `/` | Into the search box. |
+| Escape | Out of search (and out of a voice search), back to what is playing. |
+
+Space and the arrows are left alone while somebody is typing in the search
+box. A button clicked with the mouse gives the keyboard back, so space after
+clicking skip still pauses; a button reached with the Tab key keeps its own
+space bar, and shows a gold outline.
+
+How it differs from the other screens, on purpose:
+
+- **To the hub it is a panel.** It says hello with `kind: 'panel'` (the
+  protocol has no other kind for a shared screen with controls) and the label
+  `Desktop`. It keeps its speaker under the same `homie.zone` key a panel
+  uses. Homie's own lines use `kind: 'desktop'` in `js/homie.js`, which only
+  changes the ones that mention a knob or a search button ("Paused. Press
+  space to carry on.").
+- **Search is typed, as on the phone:** `hub.search` for the results and
+  `hub.enqueue` to add one, with the behaviour in "Adding a song says what
+  happened" above. Up next is on the same screen, so a song that was taken
+  leaves the results where they are, ready for the next one; the line "Adding
+  <title>" sits at the end of up next from the press until the row arrives.
+  "Not added." and "No answer yet." go above the results.
+- **Voice is the same hold-to-talk,** on the microphone button. Where
+  `hub.canVoice()` says no, the button is greyed with the short reason on it,
+  and pressing it makes Homie say the reason. A desktop browser only gives a
+  page the microphone on https or on localhost, so on a plain http address the
+  button says "needs an https address". If the browser refuses the microphone
+  when asked, Homie says so and keeps saying it for a few seconds.
+- **The track bar only shows where the song is.** There is no seek command in
+  the protocol, so it cannot be dragged.
+- **No screensaver.** A window on a desk is not a screen on a wall.
+- **The tab's title** is the song that is playing.
+
+The add flow is in `js/adding.js` (`H.createAddFlow`), written so that a
+screen does not need its own copy: it follows one add from the press, through
+the hub's answer, to the `added` event that names the row. The panel and the
+phone still carry their own earlier copies of the same steps.
+
+### Add a Car Thing
+
+A stock Spotify Car Thing becomes a Homie panel from the desktop page. The
+order for a new owner is: start Homie's hub (its container), open the hub in
+a browser, then press **Add a Car Thing** at the top of the page and follow
+the screens, once for each Car Thing. `desktop.html?setup=1` opens the flow
+straight away.
+
+The flow is `js/setup.js` (`H.mountSetup`, classes `hw-*`). It covers the
+desktop page while it is open and has the keyboard to itself: Enter presses
+the screen's main button, Escape leaves unless a copy or an install is
+running. It talks to the Car Thing through a USB engine, `Homie.flasher`
+(below), and knows nothing about USB itself.
+
+**One rule runs through it:** nothing is written to a Car Thing until its own
+software has been copied off it, completely and checked. The only way to the
+install screen is through a copy that finished. There is no skip. A copy that
+stops or fails its check stops the flow, and the way on is back through USB
+mode and a new copy. Each copy goes in a new folder, `car-thing-backup-<date
+and time>`, inside the folder the person picks, so two Car Things never share
+one.
+
+#### What the owner does, screen by screen
+
+Written on the screens themselves, so nobody needs this file to follow them.
+
+| Step | What the screen asks for | What it shows |
+| --- | --- | --- |
+| 1. What you need | To have four things ready: the Car Thing; a USB-C to USB-C data cable plugged straight into the computer (no USB-A adapter, no hub); about 4 GB free for the copy; a phone with Bluetooth tethering, or whatever Bluetooth bridge the house uses. | The list, and the promise that nothing changes until the copy is complete and checked. |
+| 2. Check this browser | Nothing: it checks by itself. | "This browser can do it", or exactly what to do instead (below). |
+| 3. USB mode | Unplug; hold buttons 1 and 4, the outer two of the four long ones on top; plug in while holding; count to three and let go. | A drawing of the Car Thing with 1 and 4 marked "hold". The screen stays dark, which is how you know it worked. |
+| 4. Connect | Press the button and pick the Car Thing in the browser's own list of USB devices (it is usually listed as GX-CHIP). Usually twice: the first pick makes the Car Thing restart into the mode that can be copied from, the browser forgets a device that restarts, and "Pick it once more" asks again. | What the engine is doing ("Waking up its USB mode…"), then "Pick it once more", then on to the next step. |
+| 5. Back up | Choose a folder, such as Documents. | The do-not-unplug screen (below) with part n of 17 (and when it is being checked), how much has been copied, time left, and where it is going. Then "complete and checked", with the folder to keep. |
+| 6. Install Homie | Press Install Homie. | The do-not-unplug screen with step n of m and the engine's name for it, one bar for the whole install, and time left. Ten minutes or more. |
+| 7. First start | First: unplug it from the computer (safe now) and give it power where it will live. Then: wait. | "Homie is installed. Now give it power", then the waiting screen: "Leave it plugged in until Homie appears", with a clock counting up and what to expect (a dark screen for a while, then "Pair this panel"). |
+| 8. Pair it | On a phone: switch on Bluetooth tethering, choose the name on the panel (it begins with Homie Panel), accept. | A drawing of the panel's own pairing screen, with Homie cupping an ear. |
+| 9. Done | Nothing. | That it updates itself from the hub from now on, the folder to keep, and "Add another Car Thing". |
+
+#### While it must not be unplugged
+
+During a copy or an install the Car Thing is in USB mode and its own screen
+is dark, so the browser is the only place a warning can be. While either is
+running, the page stops looking like the other steps:
+
+- an amber band across the top: **COPYING · DO NOT UNPLUG** or
+  **INSTALLING · DO NOT UNPLUG**
+- a warm dark background in place of the usual one, and the list of steps
+  gone, with a bigger Homie, thinking, in its place
+- the largest words on the page, in amber: **Do not unplug the Car Thing**,
+  and under them "or close this page", with what is happening
+- the progress, then: "The Car Thing's own screen stays dark while this
+  happens. That is normal. This page is the only place that shows how it is
+  going."
+- a moving amber bar along the bottom
+
+It is the look, the words and the colours (amber `#f0b860` on `#1c1608`) of a
+panel's own screen while it updates itself (`firmware/panel/connect.html`:
+"UPDATING · DO NOT UNPLUG"), so the browser and the panel say the same thing
+the same way. With reduced motion the bar along the bottom is there but
+still.
+
+The page guards itself as well. While a copy or an install runs there is no
+way out of the flow (no close button, Escape does nothing; a copy has "Stop
+the copy", an install has nothing), leaving or reloading the page is asked
+about by the browser, the tab's title reads "DO NOT UNPLUG · copying" (or
+"installing") for anyone who has gone to another tab, and the page asks the
+browser to keep the screen awake where it can.
+
+The flow does not end at "installed". The first start takes several minutes
+with little or nothing on the Car Thing's screen, so after the Car Thing has
+been moved to its power the same amber look comes back with **FIRST START ·
+LEAVE IT PLUGGED IN** and "Leave it plugged in until Homie appears", a clock
+counting how long it has been, and "Its screen can stay dark, or show very
+little, for most of that time. That is normal." Nothing is being written by
+then, so this screen can be left: it has the close button, and "It is still
+dark" for when the wait has gone on too long.
+
+#### When something does not work
+
+Every one of these has its own screen, says that nothing was changed when
+that is so, and has one button for the way back.
+
+| What happened | What the flow says and does |
+| --- | --- |
+| The page is not on a secure address (plain http to another machine) | WebUSB does not exist there. Open the hub by its https address, or on the computer that runs the hub at `http://localhost:<port>/desktop.html?setup=1` (shown, with a Copy button), in Chrome or Edge. |
+| The browser has no WebUSB, or cannot save to a folder | Use an up-to-date Chrome or Edge on a laptop or desktop. The address is shown to copy. |
+| The hub has no installer at the installer address | "This Homie has nothing to install yet": update the hub. Found before the copy, not after it. |
+| The chooser was closed | "Nothing was chosen, so nothing happened." Choose again. |
+| The device is a Car Thing that is switched on normally | Not in USB mode: back to step 3. |
+| The device does not answer as a Car Thing in USB mode should | Says what it calls itself; back to step 3, or choose again. |
+| Something else has the device open | Close the other tab or program, replug in USB mode. |
+| The cable dropped while connecting or copying | Nothing was changed. The unfinished folder can be deleted. Back to step 3; if it happens twice, another USB-C to USB-C cable or another socket. |
+| The copy failed its check | The same: no install without a complete copy. |
+| The copy was stopped by hand | "Stop the copy" is there while it runs. Nothing was changed. Back to step 3. |
+| No folder was chosen, or the copy could not be saved there (a full disk, a folder that already holds a backup) | Stays on step 5 with the engine's own sentence, still connected, to pick another folder. |
+| The install could not start (a file missing from the hub's installer, say) | Nothing was written. Stays on step 6 to try again, or goes back to step 3 when the engine says the Car Thing must be replugged. |
+| The engine says it has seen no complete copy (`no-backup`) | Back to step 5 for one. The engine keeps the rule on its side as well. |
+| The install stopped part-way | The Car Thing is half-written. The copy made earlier still stands, so the way on is step 3, step 4, then straight to step 6: no second copy. The USB mode screen says to plug in the same Car Thing and offers "Start again with a different one". If the engine gives devices an `id`, a different Car Thing is noticed and sent for its own copy. |
+| The screen is still dark long after the first start | "It is still dark": replug and wait, then "Install again", which goes the same way as a stopped install. |
+| It still says Pair this panel | "It still says Pair this panel": tethering on, phone close by, choose the name again. |
+
+#### Homie in the flow
+
+He stands under the list of steps with a line and an animation for every
+step and every outcome: one table, `GUIDE` in `js/setup.js`. Each row names an
+animation from the library in `ui/anim` and a basic one from `js/sprites.js`
+to fall back on, so the flow works with or without the library. A few of
+them:
+
+| Moment | He says | He does |
+| --- | --- | --- |
+| Opening | "Let's turn a Car Thing into a Homie panel. Here's what to have ready." | holds up a welcome sign |
+| USB mode | "Hold 1 and 4, then plug it in. The screen stays dark." | explores in the dark with a torch |
+| Choosing the device | "Looking for it…" | scans the horizon through binoculars |
+| Found | "Found it. Hello, Car Thing." | a handshake |
+| Copying | "Copying it over. Don't unplug it." | thinks, as he does on a panel that is updating |
+| Copy complete | "Every part copied and checked. Keep that folder." | lifts a trophy |
+| Installing | "Installing. Don't unplug it, and keep this page open." | thinks |
+| Anything that failed | what happened, and that the copy is safe | shakes his head and shrugs |
+| Installed | "Homie is on it. It's safe to unplug from the computer now." | confetti |
+| First start | "It's starting for the first time. Leave it plugged in. I'll wait with you." | checks the time and taps his foot |
+| Pairing | "On its screen I am cupping an ear. Pair it from a phone." | cups an ear, as he does on the panel |
+| Done | "A new panel. Welcome to the house." | trophy, then dances |
+
+#### The USB engine
+
+The flow is written against one object, `Homie.flasher`. The real one is
+`js/flasher.js`, which has the full account of itself at the top (and more
+calls than the flow uses, such as `checkBackup`). What the flow calls:
+
+| Call | What it does |
+| --- | --- |
+| `supported()` | `{ ok, reason }`. `reason` is `'insecure'`, `'no-webusb'`, `'no-files'` or `null`. |
+| `connect({ base, onStatus })` | Opens the browser's device chooser, so it is always called from a click. Resolves to a device `{ name, mode }`, `mode` being `'burn'` (ready), `'normal'` or `'unknown'`. A Car Thing fresh into USB mode is restarted first and the call rejects with `'reconnect'`: the flow shows "Pick it once more" and calls it again from that button. `onStatus` hears `'opening'`, `'starting'`, `'restarting'`, `'ready'`. An optional `id` on the device, the same for the same Car Thing, lets the flow notice a swap. |
+| `backup(device, { folder, onProgress, signal })` | Copies the stock firmware into `folder` and checks it. Resolves to `{ parts, bytes }`. Progress is `{ part, parts, done, total, phase }`, with `done` and `total` in bytes of the whole backup and `phase` `'read'` or `'check'`. "Stop the copy" aborts `signal`. |
+| `flash(device, { base, onProgress })` | Runs the installer's steps from `base`. Progress is `{ step, steps, label, done, total, stepDone, stepTotal }`, with `done` and `total` in bytes of the whole install and `label` a few plain words, shown as they are. |
+| `disconnect(device)` | Lets go of the device: after an install, after a failure, and when the flow is closed. |
+
+Failures reject with an `Error` whose `code` is `'cancelled'`, `'lost'`,
+`'busy'`, `'unsupported'`, `'verify'`, `'reconnect'`, `'no-backup'`,
+`'exists'`, `'disk'` or `'installer'`, and whose `message` is a sentence the
+flow shows when it has no words of its own for the code. Two flags decide
+where the flow goes next: `replug: true` (only unplugging and USB mode again
+will do: back to step 3) and `wrote: true` (an install had begun: the Car
+Thing is half-written).
+
+What the flow does around those calls: `folder` is a
+`FileSystemDirectoryHandle` for a new, empty folder it made inside the one the
+person picked with `showDirectoryPicker`. It treats a backup as complete only
+if the promise resolved with `parts` and `bytes` above zero and `parts` equal
+to the number the progress reports gave. Before the backup it fetches
+`meta.json` from `base` itself, so a hub with no installer is found early.
+`base` is `/homie/firmware/installer/`, one line in `desktop.html`
+(`installerBase`); it is never read from the address, because what is written
+to a Car Thing must not be something a link can choose.
+
+`desktop.html` does not load `js/flasher.js` yet: the line for it, just
+before `js/flasher-mock.js`, is marked there. Until it is added, Add a Car
+Thing is a rehearsal and says so on every screen. The flow has only ever been
+run against the pretend engine.
+
+#### Rehearsing it with no hardware
+
+`js/flasher-mock.js` is a pretend engine: it touches no device and saves no
+file, it only waits and counts. It is what `Homie.flasher` is until a real
+engine is loaded before it, and it can always be asked for with
+`?flasher=mock`. With it the flow says "Rehearsal" on every screen, skips the
+folder chooser and the installer check, and shows a strip of switches along
+the bottom that choose what happens next:
+
+| Switch | Values |
+| --- | --- |
+| Browser check (`support`) | `ok`, `insecure`, `no-webusb`, `no-files`, `no-installer`, or `real` to look at this browser as a real engine would |
+| Choosing it (`connect`) | `burn` (a Car Thing in USB mode), `normal`, `unknown`, `cancelled`, `busy`, `lost`. As with a real one, a Car Thing takes two picks (`twice: false` makes it one). |
+| The copy (`backup`) | `ok`, `lost` (the cable drops part-way), `verify` (fails its check), `busy` |
+| The install (`flash`) | `ok`, `lost`, `verify` |
+| Each takes (`pace`) | `quick` (a few seconds), `demo` (under a minute), `real` (about eight minutes to copy and eleven to install) |
+
+Something set to go wrong goes wrong once and is then put back to working, so
+the way back can be walked as well (`sticky: true` keeps it failing).
+`failAt` (0 to 1) is how far a dropped run gets. The same settings work from
+the address, `desktop.html?setup=1&flasher=pace:quick,backup:lost`, and from
+the console, `Homie.flasher.options({ flash: 'lost', sticky: true })`.
 
 ### The state object
 
@@ -326,6 +665,8 @@ Documented in full at the top of `js/state.js`. In short:
         // live: true for live radio (no length; position counts from when the song came on)
         // the real hub may add image (a path on the hub) and palette (colours from the artwork)
   position: 41, positionAt: 1766300000000,   // seconds, and when that was sampled
+  starting: null,                  // or { title, by, at }: asked for, and the speaker is still waking
+  adding: null,                    // or { title, at }: this screen asked for a song and has no answer yet
   bpm: 104,                        // tempo Homie dances to, or null
   volume: 45,                      // the level people set
   outputVolume: 45,                // what is coming out now; lower while ducked
@@ -357,6 +698,7 @@ each has its own screen, so that lives in `panel.js`.
 | stopped | `sleep` |
 | voice listening | `listen` |
 | voice thinking | `think` |
+| `starting` set (asked for, speaker still waking) | `warm`, taps his foot while his light comes on |
 
 ### Dance styles by genre
 
@@ -415,6 +757,8 @@ song") and the speech bubble says it in full.
 | `loud`, turned up to 85 or more | `loud`, hands over ears | turned it right up |
 | `voice`, voice search opens | `hark`, ears prick up, then he listens | is searching |
 | `wake`, playing starts from stopped | `wake` | started the music |
+| `stalled`, what was starting never began | `oops`, a shake of the head and a shrug | none |
+| a song this screen asked for was not added (a notice, not an event) | `oops` | none |
 | knob turned on a list (this panel only) | `knob` | none |
 
 The whole list is one table, `REACTIONS` in `js/homie.js`. To add an event:
@@ -486,7 +830,9 @@ list. To add a mood, add an entry to `ANIMS` in `sprites.js`.
   two seconds.
 - The DOM is built once and patched only where the state it shows changed.
 - Flat fills and hard edges. No blur, no soft shadows, no animated gradients.
-  Screens swap instantly; the only CSS animations are a caret and a stepped bar.
+  Screens swap instantly; the only CSS animations are a caret, a stepped bar
+  and three stepping dots while something is starting. Pressed states have no
+  transition: they are drawn in the next frame.
 - With reduced motion on (system setting, or the tick box in the demo) each
   mood holds one still pose.
 

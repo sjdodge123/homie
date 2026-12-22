@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Homie animation gallery</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --bg: #15121f; --bg-2: #1e1a2d; --bg-3: #2a2540; --line: #3a3358; --ink: #f5f2ff; --ink-2: #b3acd0; --ink-3: #7d7699; --teal: #45e6c8; --gold: #ffd76a; --coral: #f0705c; --pink: #ff7fa3; --violet: #8b6cff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0d0b14; color: var(--ink); font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+  a { color: #8fd0ff; }
+  button, select, input { font: inherit; color: var(--ink); background: var(--bg-3); border: 1px solid var(--line); border-radius: 5px; padding: 4px 8px; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--ink-3); }
+  button.is-on { background: var(--violet); border-color: var(--violet); }
+  input[type=number] { width: 5.5em; }
+  input[type=checkbox] { width: auto; }
+  label { color: var(--ink-2); white-space: nowrap; }
+  header { padding: 14px 20px 6px; }
+  h1 { font-size: 18px; margin: 0; display: inline-block; }
+  header p { margin: 4px 0 0; color: var(--ink-2); max-width: 110ch; }
+  .homie-sprite { image-rendering: pixelated; image-rendering: crisp-edges; image-rendering: pixelated; display: block; }
+
+  .top { display: flex; flex-wrap: wrap; gap: 16px; padding: 10px 20px 14px; align-items: flex-start; }
+  .stage { flex: 0 0 800px; width: 800px; height: 480px; background: var(--bg); position: relative; overflow: hidden; border-radius: 4px; outline: 1px solid var(--line); }
+  .stage-box { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); text-align: center; display: flex; justify-content: center; align-items: flex-end; gap: 30px; }
+  .stage-one .homie-sprite { margin: 0 auto; }
+  .stage-title { margin-top: 6px; font-size: 20px; font-weight: 600; color: var(--ink-2); }
+  .stage-sub { font-size: 15px; color: var(--ink-3); min-height: 1.4em; }
+  .side { flex: 1 1 340px; min-width: 320px; max-width: 560px; }
+  .card { background: var(--bg-2); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; }
+  .card h2 { font-size: 13px; margin: 0 0 6px; color: var(--ink-2); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+  .card .row { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 4px 0; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; }
+  dt { color: var(--ink-3); }
+  dd { margin: 0; }
+  code { font: 12px ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--gold); }
+  #log { max-height: 190px; overflow: auto; margin: 6px 0 0; padding: 0; list-style: none; font-size: 12px; }
+  #log li { padding: 1px 0; color: var(--ink-2); cursor: pointer; }
+  #log li:hover { color: var(--ink); }
+  #log li b { color: var(--ink); font-weight: 600; }
+  #log .song { color: var(--teal); cursor: default; margin-top: 4px; }
+  #sum { color: var(--ink-2); margin: 6px 0 0; }
+
+  .filters { position: sticky; top: 0; z-index: 5; background: #0d0b14; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 8px 20px; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+  .filters .group { display: flex; gap: 4px; align-items: center; }
+  #count { color: var(--ink-2); margin-left: auto; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; padding: 12px 20px 60px; }
+  .tile { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 6px 7px; cursor: pointer; border-top: 3px solid var(--line); min-height: 196px; }
+  .tile:hover { border-color: var(--ink-3); }
+  .tile.is-picked { outline: 2px solid var(--gold); }
+  .tile.k-dance { border-top-color: var(--violet); }
+  .tile.k-idle { border-top-color: var(--teal); }
+  .tile.k-sleep { border-top-color: #4da3ff; }
+  .tile.k-reaction { border-top-color: var(--coral); }
+  .tile.is-dropped { opacity: 0.55; }
+  .tile canvas { margin: 0 auto; }
+  .tile .name { font-weight: 600; margin-top: 3px; line-height: 1.25; }
+  .tile .meta { color: var(--ink-3); font-size: 11px; line-height: 1.3; margin-top: 2px; }
+  .tile .meta b { color: var(--ink-2); font-weight: 500; }
+  .strips .grid { grid-template-columns: repeat(auto-fill, minmax(var(--strip, 340px), 1fr)); }
+  .strips .tile { min-height: 0; padding: 3px 5px 4px; }
+  .strips .tile .meta { display: none; }
+  .strips .tile .name { font-weight: 500; font-size: 12px; margin-top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .strips .grid { gap: 5px; padding-top: 6px; }
+  .strips .frames { display: flex; gap: 2px; justify-content: center; }
+  .strips .top, .strips header p { display: none; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Homie animation gallery</h1> &nbsp; <a href="parts.html">Parts and props</a> &nbsp; <a href="README.md">README</a>
+  <p>Every animation in the library, playing. Click one to see it at panel size. The framed box is 800 by 480, the size of the panel; he is drawn at eight times, as the screensaver draws him. Everything outside the box is this page.</p>
+</header>
+
+<section class="top">
+  <div class="stage" id="stage">
+    <div class="stage-box" id="stage-box"></div>
+  </div>
+
+  <div class="side">
+    <div class="card">
+      <h2>Showing</h2>
+      <dl id="info"></dl>
+      <div class="row">
+        <label>Tempo <input type="number" id="bpm" value="110" min="40" max="240" step="1"></label>
+        <label><input type="checkbox" id="flip"> Mirrored</label>
+        <label>Size <select id="size"><option value="8">8 times (screensaver)</option><option value="12">12 times (fills the panel)</option><option value="5">5 times (beside the song)</option></select></label>
+      </div>
+      <div class="row">
+        <label>Wearing <select id="wear"></select></label>
+        <label>Character <select id="character"></select></label>
+        <button type="button" id="compare">Show its closest neighbour beside it</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Picker</h2>
+      <div class="row">
+        <label>Kind <select id="p-kind"><option>dance</option><option>idle</option><option>sleep</option></select></label>
+        <label>Seed <input type="text" id="p-seed" value="party" size="8"></label>
+        <label>Energy <select id="p-energy"><option value="">from the music</option><option>0</option><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+      </div>
+      <div class="row">
+        <label>Genre text <input type="text" id="p-genres" placeholder="empty, as it usually is" size="22"></label>
+        <label>Tempo <input type="number" id="p-tempo" placeholder="none" min="0" max="240"></label>
+      </div>
+      <div class="row">
+        <button type="button" id="p-next">Next pick</button>
+        <button type="button" id="p-auto">Play through</button>
+        <button type="button" id="p-hour">An hour of party</button>
+        <button type="button" id="p-clear">Clear</button>
+      </div>
+      <p id="sum"></p>
+      <ol id="log"></ol>
+    </div>
+
+    <div class="card">
+      <h2>Cost</h2>
+      <div class="row"><button type="button" id="measure">Measure drawing on this machine</button></div>
+      <p id="cost" style="margin:4px 0 0;color:var(--ink-2)"></p>
+    </div>
+  </div>
+</section>
+
+<nav class="filters">
+  <div class="group" id="f-kind"></div>
+  <label>Genre <select id="f-genre"></select></label>
+  <label>Event <select id="f-event"></select></label>
+  <label>Energy <select id="f-energy"><option value="">any</option><option value="0">0 calm</option><option value="1">1 gentle</option><option value="2">2 lively</option><option value="3">3 energetic</option><option value="4">4 wild</option></select></label>
+  <label>Find <input type="search" id="f-text" placeholder="name, tag, prop" size="16"></label>
+  <label><input type="checkbox" id="f-dropped"> Only those the check calls duplicates</label>
+  <span id="count"></span>
+</nav>
+
+<main class="grid" id="grid"></main>
+
+<script src="../js/sprites.js"></script>
+<script src="../js/characters.js"></script>
+<script src="../js/dance-styles.js"></script>
+<script src="engine.js"></script>
+<script src="art.js"></script>
+<script src="moves.js"></script>
+<script src="lib-dance.js"></script>
+<script src="lib-idle.js"></script>
+<script src="lib-sleep.js"></script>
+<script src="lib-react.js"></script>
+<script src="picker.js"></script>
+<script src="report.js"></script>
+<script src="gallery.js"></script>
+</body>
+</html>

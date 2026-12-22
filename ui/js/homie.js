@@ -3,11 +3,13 @@
  * speech and, when a guest did something, a name tag. Views attach one or
  * more sprite canvases and listen; they never pick animations themselves.
  *
- *   var homie = H.createCompanion(hub, { kind: 'panel' });   // or 'phone', 'board'
+ *   var homie = H.createCompanion(hub, { kind: 'panel' });   // or 'phone', 'board', 'desktop'
  *   homie.attach(canvas, { scale: 5 });
  *   homie.onChange(function (now) { now.mood, now.line, now.who, now.style, now.reaction });
  *   homie.react('knob', { dir: 1 });   // things only this screen knows about
  *   homie.say('Hold search while you talk.');   // a line from this screen
+ *   homie.anticipate('skip', { dir: 1 });   // this screen just asked for it:
+ *                                           // react now, not when the hub says so
  *
  * now.reaction is null, or { anim, flip, at } while a reaction is playing:
  * enough for another canvas (the screensaver's big Homie) to play the same
@@ -33,6 +35,7 @@
   function moodFor(s) {
     if (s.voice.phase === 'listening') return 'listen';
     if (s.voice.phase === 'thinking') return 'think';
+    if (s.starting) return 'warm';   // asked for, and the speaker is still waking
     if (s.playback === 'playing') return 'dance';
     if (s.playback === 'paused') return 'idle';
     return 'sleep';
@@ -45,11 +48,18 @@
       dance: "Homie's dancing.",
       idle: kind === 'phone' ? 'Paused. Tap play to carry on.'
         : kind === 'board' ? "Paused. Homie's waiting."
+        : kind === 'desktop' ? 'Paused. Press space to carry on.'
         : 'Paused. Press the knob to carry on.',
       sleep: kind === 'board' ? "Homie's napping. Start something on a panel or a phone."
         : "Homie's napping. Pick something to wake him up.",
       listen: 'Homie is listening\u2026',
-      think: 'Homie is looking\u2026'
+      think: 'Homie is looking\u2026',
+      warm: 'Starting the music\u2026',
+      // Voice search that did not work out. A desktop has a keyboard to fall back on.
+      deaf: kind === 'desktop' ? "Homie can't hear yet. Type what you want instead."
+        : "Homie can't hear yet. Add songs from a phone for now.",
+      missed: kind === 'desktop' ? "Homie didn't catch that. Hold the microphone and try again."
+        : "Homie didn't catch that. Hold search and try again."
     };
   }
 
@@ -65,6 +75,11 @@
    *   hold   how long the line and tag stay up, in milliseconds
    *   rapid  true for things that fire many times a second (a spinning knob):
    *          a repeat while the same animation is playing does not restart it
+   *   under  true when its line gives way to "Starting ..." while a speaker is
+   *          still waking (the hub may report the press before the music begins)
+   *   keep   true when its line stays up through a change of scene. Adding
+   *          from a search closes the search in the same breath, and that
+   *          must not wipe "Added ..." off the screen
    */
   var REACTIONS = {
     tuned: {
@@ -72,7 +87,7 @@
       line: function (d) { return d.by ? d.by + ' tuned in. Hello.' : 'Tuned in' + (d.zone ? ' to ' + short(d.zone, 30) : '') + '. Hello.'; }
     },
     added: {
-      anim: 'cheer', did: 'added a song', hold: 5000,
+      anim: 'cheer', did: 'added a song', hold: 5000, under: true, keep: true,
       line: function (d) { return (d.by ? d.by + ' added ' : 'Added ') + (d.title ? short(d.title, TITLE_MAX) : 'a song') + '. Nice pick.'; }
     },
     boost: {
@@ -80,7 +95,7 @@
       line: function (d) { return (d.by ? d.by + ' boosted ' : 'Boosted ') + (d.title ? short(d.title, TITLE_MAX) : 'a song') + '. Up it goes.'; }
     },
     skip: {
-      anim: 'skip', hold: 2400,
+      anim: 'skip', hold: 2400, under: true,
       flip: function (d) { return d.dir < 0; },
       did: function (d) { return d.dir < 0 ? 'went back' : 'skipped'; },
       line: function (d) {
@@ -107,17 +122,39 @@
       // no line: the listening mood's own line takes over
     },
     wake: {
-      anim: 'wake', did: 'started the music', hold: 2400,
+      anim: 'wake', did: 'started the music', hold: 2400, under: true,
       line: function () { return "Homie's up."; }
     },
     knob: {
       anim: 'knob', rapid: true,
       flip: function (d) { return d.dir < 0; }
+    },
+    /* What was starting never began. data.line, when given, is the hub's
+       own sentence about why. */
+    stalled: {
+      anim: 'oops', hold: 6000,
+      line: function (d) { return d.line || "That one wouldn't start. Try again or pick another."; }
+    },
+    /* A song this screen asked for was not added. data.line says so, and
+       why: the hub's own sentence, or that it never answered. */
+    notAdded: {
+      anim: 'oops', hold: 7000, keep: true,
+      line: function (d) { return d.line || 'Not added. Try again.'; }
+    },
+    /* The music system passed over a song it could not play. */
+    unplayable: {
+      anim: 'oops', hold: 6000,
+      line: function (d) {
+        return d.title ? "\u201c" + short(d.title, 40) + "\u201d wouldn't play. Skipping it." : "That one wouldn't play. Skipping it.";
+      }
     }
     // 'play' and 'pause' have no reaction: the mood change says it.
   };
 
   var STALE_MS = 1500; // an event older than this (joined late) is not replayed
+  var SLOW_START_MS = 9000; // a start that has taken this long gets a second line
+  var SLOW_ADD_MS = 8000;   // and so does an add
+  var ECHO_MS = 5000;  // how long to wait for the hub to report what this screen did
 
   /* Real titles and names can be very long; his speech bubble is not. */
   function short(text, max) {
@@ -139,7 +176,7 @@
     var players = [];
     var listeners = [];
     var characterId = opts.character || H.characters.defaultId;
-    var MOOD_LINES = moodLines(opts.kind || 'panel'); // 'panel' | 'phone' | 'board'
+    var MOOD_LINES = moodLines(opts.kind || 'panel'); // 'panel' | 'phone' | 'board' | 'desktop'
     var pinned = null;          // a mood forced by the demo harness
     var reaction = null;        // { anim, flip, at }
     var reactionTimer = null;
@@ -148,6 +185,8 @@
     var playing = '';           // what the sprites are doing now
     var lastSeq = (store.get().event || {}).seq || 0;
     var lastOut = { mood: '', line: '', who: '' };
+    var expected = null;        // { type, dir, until } shown already, when this screen asked for it
+    var slowTimer = null, addTimer = null;
 
     function baseLine(s) {
       if (pinned) return MOOD_LINES[pinned];
@@ -160,15 +199,30 @@
         // The real hub has only a recording at this point, not words yet.
         return v.text ? 'Homie is looking for \u201c' + short(v.text, TITLE_MAX) + '\u201d\u2026' : 'Homie is working out what he heard\u2026';
       }
+      // Something has been asked for and the speaker is still waking. This
+      // outranks search results: picking one of them is what started it.
+      if (s.starting) {
+        var st = s.starting;
+        if (Date.now() - st.at >= SLOW_START_MS) return 'Still waking the speaker. Hang on\u2026';
+        var what = st.title ? short(st.title, TITLE_MAX) : 'the music';
+        var other = st.by && st.by !== s.me.name;
+        return (other ? short(st.by, NAME_MAX) + ' is starting ' : 'Starting ') + what + '\u2026';
+      }
+      // This screen has asked for a song and the hub has not answered yet.
+      if (s.adding) {
+        var song = s.adding.title ? short(s.adding.title, TITLE_MAX - 8) : 'that one';
+        if (Date.now() - s.adding.at >= SLOW_ADD_MS) return 'Still adding ' + song + '. Hang on\u2026';
+        return 'Adding ' + song + '\u2026';
+      }
       if (v.phase === 'results' && mine) {
         return v.results.length
           ? 'Homie found ' + v.results.length + '. Pick one to add it.'
           : "Homie couldn't find that. Try saying it another way.";
       }
       if (v.phase === 'error' && mine) {
-        if (v.reason === 'unavailable') return "Homie can't hear yet. Add songs from a phone for now.";
+        if (v.reason === 'unavailable') return MOOD_LINES.deaf;
         // The real hub says what went wrong in voice.text; the mock leaves it empty.
-        return v.text ? short(v.text, 90) : "Homie didn't catch that. Hold search and try again.";
+        return v.text ? short(v.text, 90) : MOOD_LINES.missed;
       }
       if (s.playback === 'playing' && s.track) return "Homie's dancing to " + short(s.track.title, TITLE_MAX) + '.';
       if (s.playback === 'paused') return MOOD_LINES.idle;
@@ -182,7 +236,7 @@
     function currentLine(s) {
       var line = said && Date.now() < said.until ? said.text : baseLine(s);
       // A shortened title already ends in an ellipsis: no full stop after it.
-      return line.replace(/\u2026\./g, '\u2026');
+      return line.replace(/\u2026[.\u2026]+/g, '\u2026');
     }
     function currentWho() {
       return who && Date.now() < who.until ? { name: who.name, did: who.did } : null;
@@ -236,7 +290,7 @@
       var hold = r.hold || 0;
       var until = at + hold;
 
-      if (r.line && hold) said = { text: r.line(data), until: until };
+      if (r.line && hold && !(r.under && store.get().starting)) said = { text: r.line(data), until: until, keep: !!r.keep };
       if (data.by && r.did && hold) who = { name: data.by, did: pick(r.did, data), until: until };
       // Tidy up when this line or tag runs out (earlier ones keep their own timers).
       if (hold) setTimeout(publish, Math.max(0, until - Date.now()) + 30);
@@ -262,24 +316,49 @@
       // A change of scene (search opening, music stopping, another speaker)
       // outranks whatever Homie was still saying about the last event.
       var zoneNow = s.zone ? s.zone.id : '', zoneWas = prev.zone ? prev.zone.id : '';
-      if (s.voice.phase !== prev.voice.phase || s.playback !== prev.playback || zoneNow !== zoneWas) {
-        if (!said || !said.keep) said = null;
+      if (s.voice.phase !== prev.voice.phase || s.playback !== prev.playback || zoneNow !== zoneWas ||
+          !s.starting !== !prev.starting || !s.adding !== !prev.adding) {
+        // A new add also clears what he said about the last one.
+        if (!said || !said.keep || (s.adding && !prev.adding)) said = null;
         if (zoneNow !== zoneWas) who = null;
       }
       var e = s.event;
       if (e && e.seq !== lastSeq) {
         lastSeq = e.seq;
-        if (Date.now() - e.at <= STALE_MS) react(e.type, e.data, e.at);
+        // This screen asked for it and Homie has already reacted: the
+        // hub's report of the same thing is not played a second time.
+        var echo = expected && Date.now() < expected.until && e.type === expected.type &&
+          (expected.dir == null || e.data.dir === expected.dir) && (e.data.by || null) === (s.me.name || null);
+        if (echo) expected = null;
+        else if (Date.now() - e.at <= STALE_MS) react(e.type, e.data, e.at);
+      }
+      // A start that drags on gets a second line.
+      if (s.starting && (!prev.starting || prev.starting.at !== s.starting.at)) {
+        clearTimeout(slowTimer);
+        slowTimer = setTimeout(publish, Math.max(0, s.starting.at + SLOW_START_MS - Date.now()) + 30);
+      }
+      // So does an add the hub is taking its time over.
+      if (s.adding && (!prev.adding || prev.adding.at !== s.adding.at)) {
+        clearTimeout(addTimer);
+        addTimer = setTimeout(publish, Math.max(0, s.adding.at + SLOW_ADD_MS - Date.now()) + 30);
       }
       applyMood();
       publish();
     });
 
     /* The real hub can refuse a command and say why ("That speaker is not
-       available."). Homie passes it on. The mock never does. */
+       available."). Homie passes it on. The mock only does for a song that
+       was not added. */
     if (hub.onNotice) {
       hub.onNotice(function (notice) {
         if (!notice || !notice.text) return;
+        // Something that should have started music did not.
+        if (notice.kind === 'stalled') { react('stalled', { line: short(notice.text, 90) }); return; }
+        if (notice.kind === 'notAdded') {
+          who = null;   // a name tag from the last add ("Sam added a song") would contradict it
+          react('notAdded', { line: short(notice.text, 90) });
+          return;
+        }
         said = { text: short(notice.text, 90), until: Date.now() + 4500 };
         setTimeout(publish, 4530);
         publish();
@@ -311,12 +390,21 @@
         });
       },
       react: react,
+      /* React now to something this screen has just asked the hub for, and
+         do not react again when the hub reports it. Call it before sending
+         the command. */
+      anticipate: function (type, data) {
+        data = data || {};
+        expected = { type: type, dir: data.dir, until: Date.now() + ECHO_MS };
+        react(type, data);
+      },
       /* A line from the screen itself ("Hold search while you talk."). It
-         stays up for ms even if the scene changes underneath it. */
-      say: function (text, ms) {
+         stays up for ms even if the scene changes underneath it, unless
+         passing is true: then it goes as soon as something else happens. */
+      say: function (text, ms, passing) {
         if (!text) return;
         ms = ms || 4000;
-        said = { text: short(text, 90), until: Date.now() + ms, keep: true };
+        said = { text: short(text, 90), until: Date.now() + ms, keep: !passing };
         setTimeout(publish, ms + 30);
         publish();
       },

@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=800, height=480, initial-scale=1, user-scalable=no">
+<title>Homie panel with the animation library</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../css/homie.css">
+<style>
+  html, body { margin: 0; background: #000; overflow: hidden; }
+</style>
+</head>
+<body>
+<!-- The bare panel from ../panel.html with the animation library plugged in,
+     to try the two together: the screensaver starts after five seconds with
+     no input (?saver=30 for thirty) and takes its moves from the library,
+     and so do Homie's reactions. The only lines that differ from panel.html
+     are the six anim/ scripts and the call to Homie.anim.install(). -->
+<div id="panel"></div>
+
+<script src="../js/sprites.js"></script>
+<script src="../js/characters.js"></script>
+<script src="../js/state.js"></script>
+<script src="../js/art.js"></script>
+<script src="../js/press.js"></script>
+<script src="../js/input.js"></script>
+<script src="../js/mock-hub.js"></script>
+<script src="../js/hub-client.js"></script>
+<script src="../js/open-hub.js"></script>
+<script src="../js/dance-styles.js"></script>
+<script src="../js/recorder.js"></script>
+<script src="../js/homie.js"></script>
+<script src="../js/screensaver.js"></script>
+<script src="../js/panel.js"></script>
+
+<script src="engine.js"></script>
+<script src="art.js"></script>
+<script src="moves.js"></script>
+<script src="lib-dance.js"></script>
+<script src="lib-idle.js"></script>
+<script src="lib-sleep.js"></script>
+<script src="lib-react.js"></script>
+<script src="picker.js"></script>
+<script>
+  Homie.anim.install({ reactions: true });
+
+  var root = document.getElementById('panel');
+  document.documentElement.classList.remove('homie-kiosk');
+  var saverAsked = /[?&]saver=(\d+)/.exec(location.search);
+  Homie.sprites.motion.apply();
+  Homie.openHub({ label: 'Animation test panel', kind: 'panel', name: null, zone: null, splash: root }, function (hub) {
+    window.__hub = hub;
+    Homie.mountPanel(root, hub, { saverMs: saverAsked ? Number(saverAsked[1]) * 1000 : 5000 });
+  });
+</script>
+</body>
+</html>

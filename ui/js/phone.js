@@ -12,6 +12,16 @@
  * microphone button and saying it. Whatever
  * this phone does is stamped with its owner's name (state.me.name), so every
  * other screen on that speaker sees who did it.
+ *
+ * Like the panel, it answers a press at once: a touched button lights
+ * (press.js), and while state.starting is set the now-playing strip says
+ * what is on its way and the play and add buttons wait.
+ *
+ * Adding a song waits on the music system, so its Add button says "Adding"
+ * from the press until the hub answers and the other Add buttons wait.
+ * Taken: over to up next, where a line at the bottom says "Adding ..." until
+ * the row arrives and is marked. Refused, or no answer in time: the results
+ * stay up and a line above them says what happened.
  */
 (function (H) {
   'use strict';
@@ -38,9 +48,16 @@
     var S = H.sprites;
     var store = hub.store;
     var homie = opts.companion || H.createCompanion(hub, { kind: 'phone' });
-    var ui = { sheet: false, tab: 'queue', query: '', results: null, searching: false, newQid: null, awaitAdd: false };
+    var ui = {
+      sheet: false, tab: 'queue', query: '', results: null, searching: false, newQid: null,
+      add: null,     // this phone's own add: { key, title, phase, seen }, phase 'asking' | 'landing' | 'late'
+      note: ''       // why the last add did not happen, shown above the results
+    };
     var keys = {};
-    var newTimer = null, searchTimer = null;
+    var newTimer = null, searchTimer = null, addTimer = null;
+    var LANDING_MS = 8000, LATE_MS = 60000;
+    var holds = H.createHolds(store);
+    var stopPress = H.pressFeedback(root);
 
     root.classList.add('hf');
     clear(root);
@@ -78,7 +95,12 @@
     var liveRow = el('div', 'hf-live'), liveOn = el('i');
     liveRow.appendChild(el('em', null, 'Live'));
     liveRow.appendChild(liveOn);
-    info.appendChild(title); info.appendChild(artist); info.appendChild(bar); info.appendChild(liveRow);
+    // Something has been asked for and the speaker is still waking.
+    var startRow = el('div', 'hf-starting'), startWhat = el('span');
+    startRow.appendChild(el('em', null, 'Starting'));
+    startRow.appendChild(startWhat);
+    startRow.appendChild(H.dots());
+    info.appendChild(title); info.appendChild(artist); info.appendChild(bar); info.appendChild(liveRow); info.appendChild(startRow);
     now.appendChild(art); now.appendChild(info);
 
     var transport = el('div', 'hf-transport');
@@ -166,9 +188,28 @@
     /* ---- Actions -------------------------------------------------------- */
     zoneBtn.addEventListener('click', function () { ui.sheet = true; render(); });
     sheetClose.addEventListener('click', function () { ui.sheet = false; render(); });
-    bPrev.addEventListener('click', function () { hub.previous(); });
-    bNext.addEventListener('click', function () { if (store.get().playback === 'stopped') hub.play(); else hub.next(); });
-    bPlay.addEventListener('click', function () { hub.toggle(); });
+    /* A second press while something is starting does not start something
+       else, but it is not met with silence either. */
+    function waiting() {
+      if (!store.get().starting) return false;
+      homie.say('Hang on. The speaker is waking up.', 2500, true);
+      return true;
+    }
+    function skip(dir, button) {
+      if (waiting()) return;
+      if (store.get().playback === 'stopped') { if (dir > 0) hub.play(); return; }
+      // Lit until the song changes; Homie dashes now, not when the hub says so.
+      holds.hold(button, 2500);
+      if (homie.anticipate) homie.anticipate('skip', { dir: dir });
+      if (dir > 0) hub.next(); else hub.previous();
+    }
+    bPrev.addEventListener('click', function () { skip(-1, bPrev); });
+    bNext.addEventListener('click', function () { skip(1, bNext); });
+    bPlay.addEventListener('click', function () {
+      if (waiting()) return;
+      if (store.get().playback === 'playing') { holds.hold(bPlay); hub.pause(); }
+      else hub.play();
+    });
     vDown.addEventListener('click', function () { hub.nudgeVolume(-5); });
     vUp.addEventListener('click', function () { hub.nudgeVolume(5); });
     tQueue.addEventListener('click', function () { ui.tab = 'queue'; render(); });
@@ -176,6 +217,7 @@
     input.addEventListener('input', function () {
       if (myVoice(store.get())) hub.voiceCancel();   // typing takes over from a voice search
       ui.query = input.value;
+      ui.note = '';
       clearTimeout(searchTimer);
       if (!ui.query.trim()) { ui.results = null; ui.searching = false; render(); return; }
       ui.searching = true;
@@ -191,22 +233,89 @@
       }, 250);
     });
 
-    function addSong(track) {
-      var item = hub.enqueue(track);
-      if (!item) return;
-      ui.tab = 'queue';
-      // The mock answers at once with the new row; the real hub's row
-      // arrives a moment later with its 'added' event.
-      ui.newQid = item.qid;
-      ui.awaitAdd = !item.qid;
-      ui.query = '';
-      ui.results = null;
-      input.value = '';
+    /* ---- Adding a song --------------------------------------------------- */
+    /* ui.add follows this phone's own add, from the press ('asking'), through
+       the hub taking it ('landing': its row is on the way) to the row being
+       marked. 'late' is an add the hub never answered: if the song turns up
+       after all, it is still marked. key says which Add button was pressed. */
+    function asking() { return !!ui.add && ui.add.phase === 'asking'; }
+    function endAdd() { clearTimeout(addTimer); ui.add = null; }
+    function addPhase(phase, ms) {
+      ui.add.phase = phase;
+      clearTimeout(addTimer);
+      addTimer = setTimeout(function () { ui.add = null; render(); }, ms);
+    }
+    function mark(qid) {
+      ui.newQid = qid;
       clearTimeout(newTimer);
       newTimer = setTimeout(function () { ui.newQid = null; render(); }, 6000);
-      render();
-      queueList.scrollTop = queueList.scrollHeight;
     }
+    /* send(done) asks the hub and returns what the hub object returned. */
+    function add(key, title, send) {
+      var s = store.get();
+      // One at a time. A second press is not met with silence.
+      if (s.adding || asking()) { homie.say(H.ADD_LINES.busy, 2500, true); return; }
+      // The first song on a quiet speaker starts it: one at a time there too.
+      if (s.playback === 'stopped' && waiting()) return;
+      ui.note = '';
+      endAdd();
+      var mine = ui.add = { key: key, title: title, phase: 'asking', seen: false };
+      var sent = send(function (r) { if (ui.add === mine) addAnswered(mine, r); });
+      if (sent === null || sent === undefined) {   // it could not be sent at all
+        if (ui.add === mine) ui.add = null;
+        ui.note = "That didn't go through. Try again.";
+      }
+      render();
+    }
+    function addAnswered(mine, r) {
+      if (r.ok) {
+        ui.note = '';
+        ui.tab = 'queue';
+        ui.query = '';
+        ui.results = null;
+        input.value = '';
+        // A quiet speaker plays it; otherwise its row is on the way, unless
+        // it has already arrived.
+        if (r.started || mine.seen) ui.add = null;
+        else {
+          addPhase('landing', LANDING_MS);
+          // Homie keeps saying so until the row is there ("Added ..." replaces it).
+          homie.say('Adding ' + mine.title + '\u2026', LANDING_MS, true);
+        }
+      } else {
+        ui.note = r.text || 'Not added.';
+        if (r.unanswered) addPhase('late', LATE_MS);
+        else ui.add = null;
+      }
+      render();
+      if (r.ok) queueList.scrollTop = queueList.scrollHeight;   // where the new row will be
+      else results.scrollTop = 0;                               // where the reason is
+    }
+    /* The hub says a song of this phone's has joined the queue. It names the
+       row when it can; when it cannot, look for the title. */
+    function landed(s, data) {
+      var qid = data.qid;
+      if (qid == null) {
+        var want = [data.title, ui.add ? ui.add.title : null];
+        for (var i = s.queue.length - 1; i >= 0 && qid == null; i--) {
+          if (want.indexOf(s.queue[i].title) >= 0) qid = s.queue[i].qid;
+        }
+      }
+      if (qid != null) mark(qid);
+      ui.note = '';                           // "no answer yet" is no longer true
+      if (asking()) ui.add.seen = true;       // the answer is still to come
+      else endAdd();
+    }
+    function addButton(key, t, send) {
+      var mine = !!ui.add && ui.add.phase !== 'late' && ui.add.key === key;
+      var b = button('hf-pill is-solid' + (mine ? ' is-waiting' : ''), 'Add ' + t.title);
+      b.appendChild(document.createTextNode(mine ? 'Adding' : 'Add'));
+      if (mine) b.appendChild(H.dots());
+      b.addEventListener('click', function () { add(key, t.title, send); });
+      return b;
+    }
+    function noteRow() { return el('div', 'hf-note', ui.note); }
+    function addKey() { return (ui.add && ui.add.phase !== 'late' ? ui.add.key : '') + '|' + ui.note; }
 
     /* ---- Render ---------------------------------------------------------- */
     function changed(name, value) {
@@ -231,10 +340,13 @@
     function renderProgress(s) {
       var t = s.track, live = !!t && t.live === true;
       var timed = H.hasLength(t);
-      if (changed('mode', live ? 'live' : (timed || !t ? 'timed' : 'open'))) {
-        bar.style.display = live || (t && !timed) ? 'none' : '';
-        liveRow.style.display = live ? 'flex' : 'none';
+      var st = s.starting;
+      if (changed('mode', st ? 'starting' : (live ? 'live' : (timed || !t ? 'timed' : 'open')))) {
+        bar.style.display = st || live || (t && !timed) ? 'none' : '';
+        liveRow.style.display = live && !st ? 'flex' : 'none';
+        startRow.style.display = st ? 'flex' : 'none';
       }
+      if (st) { setText(startWhat, t ? (st.title || 'the music') : 'The speaker is waking up'); return; }
       if (live) setText(liveOn, 'on for ' + H.clock(H.livePosition(s)));
       fill.style.width = timed ? (Math.round(Math.min(1, H.livePosition(s) / t.duration) * 1000) / 10) + '%' : '0';
     }
@@ -287,13 +399,19 @@
         if (t) art.appendChild(H.cover(t));
         H.tint(art, t);
       }
-      setText(title, t ? t.title : 'Nothing playing');
-      setText(artist, t ? (t.artist || '') : 'Press play, or add a song to wake Homie up.');
+      var st = s.starting;
+      setText(title, t ? t.title : (st ? (st.title || 'Starting the music') : 'Nothing playing'));
+      setText(artist, t ? (t.artist || '') : (st ? '' : 'Press play, or add a song to wake Homie up.'));
       renderProgress(s);
-      if (changed('play', s.playback)) {
+      if (changed('play', s.playback + '|' + !!st)) {
         clear(bPlay);
-        bPlay.appendChild(S.icon(s.playback === 'playing' ? 'pause' : 'play', DARK, 3));
+        bPlay.classList.toggle('is-waiting', !!st);
+        if (st) bPlay.appendChild(H.dots());
+        else bPlay.appendChild(S.icon(s.playback === 'playing' ? 'pause' : 'play', DARK, 3));
       }
+      // Adding to a quiet speaker starts it, so the Add buttons wait too.
+      // So do the others while one song is being added.
+      results.classList.toggle('is-soft', (!!st && s.playback === 'stopped') || !!s.adding || asking());
 
       // Volume
       if (changed('vol', s.volume + '|' + s.outputVolume + '|' + s.ducked)) {
@@ -315,10 +433,13 @@
       addPane.style.display = ui.tab === 'add' ? '' : 'none';
       setText(tQueue, 'Up next (' + s.queue.length + ')');
 
-      if (ui.tab === 'queue' && changed('queue', s.queue.map(function (q) { return q.qid + ':' + (q.votes || 0); }).join(',') + '|' + ui.newQid)) {
+      // A song this phone added is on its way to this list.
+      var landing = ui.add && ui.add.phase !== 'late' && !ui.add.seen ? ui.add.title : '';
+      if (ui.tab === 'queue' && changed('queue', s.queue.map(function (q) { return q.qid + ':' + (q.votes || 0); }).join(',') + '|' + ui.newQid + '|' + landing)) {
         var keep = queueList.scrollTop;
         clear(queueList);
-        if (!s.queue.length) queueList.appendChild(el('div', 'hf-empty', 'Nothing queued. Add a song.'));
+        if (!s.queue.length && !landing) queueList.appendChild(el('div', 'hf-empty', 'Nothing queued. Add a song.'));
+        var freshRow = null;
         s.queue.forEach(function (q, i) {
           var b = button('hf-boost', 'Boost ' + q.title);
           b.appendChild(S.icon('up', q.votes ? DARK : TEAL, 2));
@@ -326,10 +447,22 @@
           if (q.votes) b.classList.add('is-voted');
           b.addEventListener('click', function () { hub.boost(i); });
           var r = row(q, dots([q.artist, q.addedBy]), b);
-          if (q.qid === ui.newQid) r.classList.add('is-new');
+          if (q.qid === ui.newQid) { r.classList.add('is-new'); freshRow = r; }
           queueList.appendChild(r);
         });
+        if (landing) {
+          var coming = el('div', 'hf-adding');
+          coming.appendChild(el('span', null, 'Adding ' + landing));
+          coming.appendChild(H.dots());
+          queueList.appendChild(coming);
+        }
         queueList.scrollTop = keep;
+        // A row just marked is usually below the fold: bring it up.
+        if (freshRow && changed('queue.shown', ui.newQid)) {
+          var bottom = freshRow.offsetTop - queueList.offsetTop + freshRow.offsetHeight;
+          if (bottom > queueList.scrollTop + queueList.clientHeight) queueList.scrollTop = bottom - queueList.clientHeight;
+          else if (freshRow.offsetTop - queueList.offsetTop < queueList.scrollTop) queueList.scrollTop = freshRow.offsetTop - queueList.offsetTop;
+        }
       }
       if (ui.tab !== 'queue') keys.queue = null;
 
@@ -339,8 +472,9 @@
       var v = myVoice(s);
       mic.classList.toggle('is-live', !!v && v.phase === 'listening');
       if (v && ui.tab === 'add') {
-        if (changed('results', 'voice|' + v.phase + '|' + v.text + '|' + v.results.map(function (r) { return r.id; }).join(','))) {
+        if (changed('results', 'voice|' + v.phase + '|' + v.text + '|' + v.results.map(function (r) { return r.id; }).join(',') + '|' + addKey())) {
           clear(results);
+          if (ui.note && v.phase === 'results') results.appendChild(noteRow());
           if (v.phase === 'results' && input.value !== v.text) input.value = v.text;   // what Homie heard, to check and correct
           if (v.phase === 'listening') results.appendChild(el('div', 'hf-empty', 'Homie is listening. Keep holding, and let go when you have said it.'));
           else if (v.phase === 'thinking') results.appendChild(el('div', 'hf-empty', 'Homie is working out what he heard\u2026'));
@@ -351,23 +485,14 @@
             results.appendChild(el('div', 'hf-empty', 'Nothing matched \u201c' + v.text + '\u201d. If that is not what you said, hold the microphone and say it again, or type it.'));
           } else {
             v.results.forEach(function (t, i) {
-              var b = button('hf-pill is-solid', 'Add ' + t.title);
-              b.textContent = 'Add';
-              b.addEventListener('click', function () {
-                var item = hub.voicePick(i);
-                if (!item) return;
-                ui.tab = 'queue';
-                ui.newQid = item.qid;
-                ui.awaitAdd = !item.qid;
-                input.value = '';
-                render();
-              });
+              var b = addButton('voice:' + i, t, function (done) { return hub.voicePick(i, done); });
               results.appendChild(row(t, dots([t.artist, t.album]), b));
             });
           }
         }
-      } else if (ui.tab === 'add' && changed('results', ui.searching + '|' + ui.query + '|' + (ui.results ? ui.results.map(function (r) { return r.id; }).join(',') : 'none'))) {
+      } else if (ui.tab === 'add' && changed('results', ui.searching + '|' + ui.query + '|' + (ui.results ? ui.results.map(function (r) { return r.id; }).join(',') : 'none') + '|' + addKey())) {
         clear(results);
+        if (ui.note) results.appendChild(noteRow());
         if (!ui.query.trim()) results.appendChild(el('div', 'hf-empty', can.ok
           ? 'Type what you want to hear, or hold the microphone and say it. Try \u201cdisco\u201d or \u201cslow\u201d.'
           : 'Type what you want to hear. Try \u201cdisco\u201d or \u201cslow\u201d.' + (can.short ? ' Talking to Homie is off here: ' + can.short + '.' : '')));
@@ -375,9 +500,7 @@
         else if (ui.results && !ui.results.length) results.appendChild(el('div', 'hf-empty', "Homie couldn't find that. Try other words."));
         else if (ui.results) {
           ui.results.forEach(function (t) {
-            var b = button('hf-pill is-solid', 'Add ' + t.title);
-            b.textContent = 'Add';
-            b.addEventListener('click', function () { addSong(t); });
+            var b = addButton('song:' + t.id, t, function (done) { return hub.enqueue(t, done); });
             results.appendChild(row(t, dots([t.artist, t.album]), b));
           });
         }
@@ -387,16 +510,12 @@
 
     var unsubscribe = store.subscribe(function (s, prev) {
       var e = s.event;
-      var mine = false;
       if (e && (!prev.event || prev.event.seq !== e.seq) && (e.type === 'added' || e.type === 'boost')) {
-        ui.newQid = e.data.qid;
-        mine = e.type === 'added' && ui.awaitAdd;
-        if (mine) ui.awaitAdd = false;
-        clearTimeout(newTimer);
-        newTimer = setTimeout(function () { ui.newQid = null; render(); }, 6000);
+        // This phone's own song: mark its row, by name if the hub gave none.
+        if (e.type === 'added' && ui.add && (e.data.by || null) === (s.me.name || null)) landed(s, e.data);
+        else if (e.data.qid != null) mark(e.data.qid);
       }
       render();
-      if (mine) queueList.scrollTop = queueList.scrollHeight; // show the song this phone just added
     });
     var timer = setInterval(function () { renderProgress(store.get()); }, 1000);
     render();
@@ -406,9 +525,12 @@
       showSheet: function (on) { ui.sheet = !!on; render(); },
       destroy: function () {
         unsubscribe();
+        holds.destroy();
+        stopPress();
         clearInterval(timer);
         clearTimeout(newTimer);
         clearTimeout(searchTimer);
+        clearTimeout(addTimer);
       }
     };
   };

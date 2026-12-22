@@ -1,0 +1,133 @@
+<!doctype html>
+<!--
+  A bench for trying js/flasher.js on a real Car Thing, one stage at a time.
+  It is a test tool, not the setup screens: plain buttons and a log.
+
+  Serve the repo from this computer (USB only works on https or localhost):
+
+      python3 -m http.server 8377 --bind 127.0.0.1        (in the repo's top folder)
+
+  then open http://127.0.0.1:8377/ui/dev/flasher-bench.html in Chrome or Edge.
+  With that server the installer built by scripts/build-firmware.sh is at
+  /firmware/out/, which is what the box below starts with. Against a hub, use
+  the address the hub serves the installer at.
+
+  Nothing is written to the Car Thing by Connect, Back up or Check a backup.
+  Flash writes, and only after a backup has been made or checked on this page.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Flasher bench</title>
+<style>
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 2em; max-width: 60em; }
+  button { font: inherit; padding: .4em .8em; margin: .2em .2em .2em 0; }
+  input { font: inherit; padding: .3em; width: 22em; }
+  #log { white-space: pre-wrap; font: 13px/1.4 ui-monospace, monospace; background: #f3f3f3; padding: 1em; min-height: 12em; }
+  #bar { width: 100%; }
+  .warn { color: #a40000; }
+</style>
+</head>
+<body>
+<h1>Flasher bench</h1>
+<p>Installer at <input id="base" value="/firmware/out/"></p>
+<p>
+  <button id="support">1. Can this browser do it?</button>
+  <button id="connect">2. Connect</button>
+  <button id="backup">3. Back up (pick an empty folder)</button>
+  <button id="check">Check a backup (pick its folder)</button>
+  <button id="disconnect">Disconnect</button>
+</p>
+<p class="warn">
+  Type FLASH here <input id="sure" style="width:6em"> then
+  <button id="flash">4. Flash</button>
+  This replaces the Car Thing's software.
+</p>
+<progress id="bar" value="0" max="1"></progress>
+<div id="now"></div>
+<div id="log"></div>
+
+<script src="../js/flasher.js"></script>
+<script>
+(function () {
+  'use strict';
+  var flasher = window.Homie && window.Homie.flasher;
+  var device = null;
+  var started = 0;
+
+  function $(id) { return document.getElementById(id); }
+
+  function say(line) {
+    $('log').textContent += new Date().toTimeString().slice(0, 8) + '  ' + line + '\n';
+  }
+
+  function failed(what, error) {
+    say(what + ' FAILED: [' + (error && error.code) + '] ' + (error && error.message) +
+      (error && error.detail ? '  (' + error.detail + ')' : '') +
+      (error && error.replug ? '  [replug]' : '') + (error && error.wrote ? '  [part-written]' : ''));
+  }
+
+  function megabytes(n) { return (n / 1048576).toFixed(0) + ' MB'; }
+
+  function progress(p) {
+    $('bar').max = p.total || 1;
+    $('bar').value = p.done;
+    var seconds = (Date.now() - started) / 1000;
+    var what = p.name ? p.part + '/' + p.parts + ' ' + p.name + ' (' + p.phase + ')' : p.step + '/' + p.steps + ' ' + p.label;
+    $('now').textContent = what + '  ' + megabytes(p.done) + ' of ' + megabytes(p.total) + '  ' + seconds.toFixed(0) + ' s';
+  }
+
+  if (!flasher) { say('js/flasher.js did not load in this browser.'); return; }
+  say('Loaded. Hold preset buttons 1 and 4 while plugging the Car Thing in, then press Connect.');
+
+  $('support').onclick = function () { say('supported(): ' + JSON.stringify(flasher.supported())); };
+
+  $('connect').onclick = function () {
+    flasher.connect({ base: $('base').value, onStatus: function (s) { say('  ' + s); } }).then(function (found) {
+      device = found;
+      say('Connected: ' + JSON.stringify(found));
+    }, function (error) {
+      failed('connect', error);
+      if (error.code === 'reconnect') say('Press Connect again and pick the Car Thing once more.');
+    });
+  };
+
+  $('backup').onclick = function () {
+    if (!device) return say('Connect first.');
+    window.showDirectoryPicker({ mode: 'readwrite' }).then(function (folder) {
+      started = Date.now();
+      say('Backing up into "' + folder.name + '" ...');
+      return flasher.backup(device, { folder: folder, onProgress: progress }).then(function (result) {
+        say('Backup complete: ' + JSON.stringify(result) + ' in ' + ((Date.now() - started) / 1000).toFixed(0) + ' s');
+      });
+    }).catch(function (error) { failed('backup', error); });
+  };
+
+  $('check').onclick = function () {
+    window.showDirectoryPicker({ mode: 'read' }).then(function (folder) {
+      started = Date.now();
+      say('Checking "' + folder.name + '" ...');
+      return flasher.checkBackup(folder, { onProgress: progress }).then(function (result) {
+        say('Backup accepted: ' + JSON.stringify(result));
+      });
+    }).catch(function (error) { failed('check', error); });
+  };
+
+  $('flash').onclick = function () {
+    if (!device) return say('Connect first.');
+    if ($('sure').value !== 'FLASH') return say('Type FLASH in the box first.');
+    started = Date.now();
+    say('Flashing from ' + $('base').value + ' ... keep this tab in front and the cable still.');
+    flasher.flash(device, { base: $('base').value, onProgress: progress }).then(function (result) {
+      say('Flash complete: ' + JSON.stringify(result) + ' in ' + ((Date.now() - started) / 1000).toFixed(0) + ' s. Unplug it, then plug it into power with no buttons held.');
+    }, function (error) { failed('flash', error); });
+  };
+
+  $('disconnect').onclick = function () {
+    if (!device) return;
+    flasher.disconnect(device).then(function () { device = null; say('Disconnected.'); });
+  };
+})();
+</script>
+</body>
+</html>

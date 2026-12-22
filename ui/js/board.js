@@ -134,6 +134,9 @@
       root.classList.toggle('is-paused', s.playback === 'paused');
       root.classList.toggle('is-stopped', s.playback === 'stopped');
       root.classList.toggle('is-ducked', s.ducked);
+      // Something has been asked for and the speaker is still waking.
+      var st = s.starting;
+      root.classList.toggle('is-starting', !!st);
 
       if (changed('track', t ? [t.id, t.image || '', t.title, t.artist, t.album].join('|') : '')) {
         clear(artBox);
@@ -141,12 +144,17 @@
         H.tint(artBox, t);
       }
       var where = s.zone ? ' \u00b7 ' + s.zone.name.toUpperCase() : '';
-      setText(nowLabel, (t ? 'NOW PLAYING' : 'NOTHING PLAYING') + where);
-      setText(title, t ? t.title : 'Quiet for now');
-      setText(artist, t ? (t.artist || '') : 'Pick something on a panel or a phone.');
+      setText(nowLabel, (t ? 'NOW PLAYING' : (st ? 'STARTING' : 'NOTHING PLAYING')) + where);
+      setText(title, t ? t.title : (st ? (st.title || 'Starting the music') : 'Quiet for now'));
+      setText(artist, t ? (t.artist || '') : (st ? 'The speaker is waking up.' : 'Pick something on a panel or a phone.'));
       setText(source, t ? [t.source, t.album].filter(Boolean).join(' \u00b7 ') : '');
-      setText(stateChip, s.playback === 'paused' ? 'Paused' : 'Stopped');
-      stateChip.style.visibility = s.playback === 'paused' ? 'visible' : 'hidden';
+      var chip = st ? (t ? 'Starting ' + (st.title || 'the music') : 'Starting') : (s.playback === 'paused' ? 'Paused' : 'Stopped');
+      if (changed('chip', chip + '|' + !!st)) {
+        clear(stateChip);
+        stateChip.appendChild(document.createTextNode(chip));
+        if (st) stateChip.appendChild(H.dots());
+      }
+      stateChip.style.visibility = st || s.playback === 'paused' ? 'visible' : 'hidden';
       renderProgress(s);
 
       if (changed('rows', s.queue.map(function (q) { return q.qid + ':' + (q.votes || 0); }).join(',') + '|' + newQid)) {

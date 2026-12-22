@@ -416,6 +416,36 @@
         { jump: 2, eyes: 'wide', mouth: 'open', armL: 'out', armR: 'out', light: 'on', fx: [['bang', 32, 4]] },
         { light: 'on', t: 2 }
       ]
+    },
+
+    /* Something has been asked for and the speaker is still waking: taps
+       his foot and looks up while his light comes on a step at a time. */
+    warm: {
+      ms: 210, still: 3, base: { mouth: 'flat', eyes: 'up' },
+      frames: [
+        { legs: 'stepL', light: 'off' },
+        { light: 'dim', fx: [['dot', 30, 8]] },
+        { legs: 'stepL', light: 'dim', fx: [['dot', 30, 8], ['dot', 33, 8]] },
+        { light: 'on', fx: [['dot', 30, 8], ['dot', 33, 8], ['dot', 36, 8]] },
+        { legs: 'stepL', light: 'on', eyes: 'right', mouth: 'smile', fx: [['sparkS', 33, 4]] },
+        { y: 1, light: 'dim', eyes: 'open', mouth: 'smile' }
+      ]
+    },
+
+    /* What was starting never began: a start, a shake of the head, a shrug. */
+    oops: {
+      ms: 150, still: 6, base: { mouth: 'wavy', light: 'off' },
+      frames: [
+        { jump: 1, eyes: 'wide', mouth: 'open', light: 'on', fx: [['bang', 32, 4]] },
+        { hx: -1, eyes: 'squint', fx: [['bang', 32, 5]] },
+        { hx: 1, eyes: 'squint' },
+        { hx: -1, eyes: 'squint' },
+        { hx: 1, eyes: 'squint' },
+        { eyes: 'squint' },
+        { y: 1, armL: 'out', armR: 'out', eyes: 'open', mouth: 'flat', t: 4 },
+        { y: 1, eyes: 'blink', mouth: 'flat' },
+        { mouth: 'flat', light: 'dim' }
+      ]
     }
   };
 

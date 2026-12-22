@@ -56,6 +56,23 @@
  *                themselves (H.livePosition), so the hub does not have to
  *                send an update every second. Homie's dance is phased from
  *                the same two numbers, so every screen dances in step.
+ *   starting     { title, by, at } while something has been asked for and
+ *                has not begun yet, else null. A speaker can take several
+ *                seconds to wake, and in that time playback and track still
+ *                say what was true before the press. title may be ''; by is
+ *                the name of whoever pressed, or null; at is Date.now() when
+ *                they did. The real hub client sets it the moment this
+ *                screen's own press is made, before the hub has answered,
+ *                so a view only has to draw it. It ends with the music
+ *                beginning, or with a 'stalled' event.
+ *   adding       { title, at } while this screen has asked for a song to be
+ *                added and has not been answered yet, else null. It is this
+ *                screen's own business, not the speaker's: the hub client
+ *                (or the mock) sets it on the press and clears it when the
+ *                hub replies, says no, or has not answered in time. Only one
+ *                add is in flight per screen. A view draws "Adding ..." from
+ *                it; the outcome comes to whoever called enqueue() or
+ *                voicePick() (see mock-hub.js).
  *   bpm          tempo Homie dances to, or null to use his default.
  *   volume       0 to 100. The level people have set.
  *   outputVolume 0 to 100. What the speaker is doing right now. Lower than
@@ -86,7 +103,11 @@
  *                happened. data.by is the name of the guest who did it, or
  *                null. Types and their data:
  *                  'tuned'   { by, zone }        somebody tuned in
- *                  'added'   { title, by, qid }  a song joined the queue
+ *                  'added'   { title, by, qid }  a song joined the queue. qid is
+ *                                                null when it was played at once
+ *                                                instead (a quiet speaker), or
+ *                                                when the hub could not tell
+ *                                                which row it became
  *                  'boost'   { title, by, qid }  a queued song was voted up
  *                  'skip'    { dir: 1 | -1, by }
  *                  'volume'  { dir: 1 | -1, volume, by }
@@ -94,6 +115,8 @@
  *                  'voice'   { by }              voice search opened
  *                  'wake'    { by }              playing started from stopped
  *                  'play', 'pause'  { by }
+ *                  'stalled' { title, by }       what was starting never began
+ *                  'unplayable' { title }        a song was passed over: it would not play
  *                What Homie does for each is one table: REACTIONS in
  *                homie.js.
  *
@@ -106,6 +129,14 @@
 
   H.LOUD_AT = 85; // volume at or above this gets the "too loud" reaction
 
+  /* What a screen is told when a song it asked for was not added. Said by
+     the hub client and by the mock, so both use the same words. */
+  H.ADD_LINES = {
+    refused: 'Not added. ',   // followed by the hub's own sentence about why
+    unanswered: 'No answer yet. It may still be added, so check up next before trying again.',
+    busy: 'Hang on. That one is being added.'
+  };
+
   H.emptyState = function () {
     return {
       connected: true,
@@ -116,6 +147,8 @@
       track: null,
       position: 0,
       positionAt: Date.now(),
+      starting: null,
+      adding: null,
       bpm: null,
       volume: 40,
       outputVolume: 40,

@@ -40,6 +40,22 @@
  * voice cannot be offered (hub.canVoice), the search tab is greyed with the
  * reason and pressing it only makes Homie say why.
  *
+ * Nothing on this screen waits for the hub before it answers a press. A
+ * touched button lights at once (press.js). Anything that starts music
+ * (a pick, play, a song from the queue, the first song for a quiet speaker)
+ * is marked as chosen straight away, and while state.starting is set the
+ * screen says "Starting ..." where the person is looking, softens the other
+ * choices and ignores a second press. When the music begins it goes to now
+ * playing; if it never does, Homie says so and the choices come back.
+ *
+ * Adding a song from a search is the same idea with a longer wait, because
+ * the hub answers only when the music system has taken the song. One tap on
+ * a result (or the knob on the highlighted one) asks for it; the row says
+ * "Adding" from the press until the hub answers, and other presses wait.
+ * Taken: over to up next, where the heading says "Adding ..." until the
+ * row arrives and is pointed out. Refused, or no answer in time: the results
+ * stay up, the row goes back, and a line above them says what happened.
+ *
  * After a spell with no input (opts.saverMs, 0 for never) the whole screen
  * goes to Homie (screensaver.js). The input that wakes it only wakes it.
  * The DOM is built once and then patched; nothing re-renders unless the
@@ -74,7 +90,10 @@
       pickCursor: 0,     // highlighted tile on the idle screen
       zoneCursor: 0,     // highlighted speaker on the tune-in screen
       newQid: null,      // a just-added queue row to point out
-      awaitAdd: false,   // this panel asked for a song; its row is on the way
+      add: null,         // this panel's own add: { index, title, phase, seen } (see chooseResult)
+      note: '',          // why the last add did not happen, shown above the results
+      chosen: null,      // what this panel pressed to start music: { kind: 'pick' | 'queue' | 'play', id }
+      goNow: null,       // set while a song from the queue starts: what was playing when it was pressed
       holdStart: 0,      // when preset 4 went down
       wokeAt: 0,         // when the screensaver was last woken
       swallowUp: 0,      // the preset whose press woke it; its release is ignored
@@ -83,7 +102,9 @@
     var uiListeners = [];
     var keys = {};       // last rendered value per region
     var cycleTimer = null, resumeTimer = null, hotTimer = null, newTimer = null, howTimer = null, meterTimer = null;
-    var listTimer = null, popTimer = null;
+    var listTimer = null, popTimer = null, addTimer = null;
+    var holds = H.createHolds(store);
+    var stopPress = H.pressFeedback(root);
 
     /* ---------------------------------------------------------------- */
     /* Build                                                             */
@@ -162,7 +183,13 @@
     var liveOn = el('span');
     liveRow.appendChild(el('b', null, 'Live'));
     liveRow.appendChild(liveOn);
-    progress.appendChild(bar); progress.appendChild(times); progress.appendChild(liveRow);
+    // Something else has been asked for and is on its way.
+    var startRow = el('div', 'hp-starting');
+    var startWhat = el('span');
+    startRow.appendChild(el('b', null, 'Starting'));
+    startRow.appendChild(startWhat);
+    startRow.appendChild(H.dots());
+    progress.appendChild(bar); progress.appendChild(times); progress.appendChild(liveRow); progress.appendChild(startRow);
     var transport = el('div', 'hp-transport');
     var bPrev = el('button', 'hp-btn'); bPrev.type = 'button'; bPrev.setAttribute('aria-label', 'Previous song');
     bPrev.appendChild(S.icon('prev', INK, 3));
@@ -177,9 +204,9 @@
     now.appendChild(nowTop); now.appendChild(progress); now.appendChild(transport);
     main.appendChild(now);
 
-    bPrev.addEventListener('click', function () { touched(); hub.previous(); });
-    bNext.addEventListener('click', function () { touched(); hub.next(); });
-    bPlay.addEventListener('click', function () { touched(); hub.toggle(); });
+    bPrev.addEventListener('click', function () { touched(); skip(-1); });
+    bNext.addEventListener('click', function () { touched(); skip(1); });
+    bPlay.addEventListener('click', function () { touched(); pressPlay(); render(); });
     peek.addEventListener('click', function () { touched(); ui.screen = 'queue'; render(); });
 
     // --- Up next
@@ -187,7 +214,8 @@
     var qHead = el('div', 'hp-head');
     var qTitle = el('h2', null, 'Up next');
     var qMeta = el('span');
-    qHead.appendChild(qTitle); qHead.appendChild(qMeta);
+    var qDots = H.dots();
+    qHead.appendChild(qTitle); qHead.appendChild(qDots); qHead.appendChild(qMeta);
     var qList = el('div', 'hp-list');
     queue.appendChild(qHead); queue.appendChild(qList);
     main.appendChild(queue);
@@ -198,14 +226,19 @@
     search.appendChild(S.icon('mic', TEAL, 3));
     var searchText = el('div', 'hp-search-text');
     search.appendChild(searchText);
+    // Why the song just asked for was not added. Empty and hidden otherwise.
+    var voiceNote = el('div', 'hp-voice-note');
+    voiceNote.setAttribute('role', 'status');
     var voiceBody = el('div', 'hp-voice-body');
-    voice.appendChild(search); voice.appendChild(voiceBody);
+    voice.appendChild(search); voice.appendChild(voiceNote); voice.appendChild(voiceBody);
     main.appendChild(voice);
 
     // --- Idle
     var idle = el('section', 'hp-screen hp-idle');
     var iHead = el('div', 'hp-head');
     iHead.appendChild(el('h2', null, 'Pick something to start'));
+    var iDots = H.dots();
+    iHead.appendChild(iDots);
     var picksBox = el('div', 'hp-picks');
     var howto = el('div', 'hp-howto');
     var HOW = [
@@ -359,6 +392,8 @@
       listTimer = setTimeout(function () {
         var now = store.get();
         var at = activeScreen(now);
+        // Not while a song from these results is still being added.
+        if (at === 'voice' && now.adding) { ui.rearm = true; render(); return; }
         if (at === 'zones') { if (now.zone) ui.screen = 'now'; }
         else if (at === 'voice') { if (now.voice.phase === 'results') hub.voiceCancel(); }
         ui.listFor = null;
@@ -406,11 +441,12 @@
           if (s.voice.phase === 'results') chooseResult(ui.resultCursor);
           else if (s.voice.phase === 'listening') hub.voiceStop();
         } else if (scr === 'idle') {
-          if (mode === 'list') choosePick(ui.pickCursor);
+          if (s.starting) waitALittle();
+          else if (mode === 'list') choosePick(ui.pickCursor);
           else if (s.picks.length) { ui.pickCursor = 0; enterList('idle'); }
-          else hub.play();
+          else pressPlay();
         } else if (mode === 'list') chooseQueue(ui.cursor);
-        else hub.toggle();
+        else { H.flash(bPlay); pressPlay(); }
       } else if (a.type === 'back') {
         if (scr === 'voice') hub.voiceCancel();
         else if (scr === 'zones') { if (s.zone) ui.screen = 'now'; }
@@ -426,13 +462,14 @@
       } else if (a.type === 'preset' && s.zone) {
         if (a.n === 4) presetTalk(a.phase, s);
         else if (a.phase === 'down') {
+          H.flash(tabs[a.n - 1]);   // the button under the finger is off the screen: light its label
           if (a.n === 1 || a.n === 2) {
             if (scr === 'voice') hub.voiceCancel();
             ui.screen = a.n === 1 ? 'now' : 'queue';
             // Asking for up next by its button is going into the list.
             if (a.n === 2) { if (ui.listFor !== 'queue') ui.cursor = 0; enterList('queue'); }
             else ui.listFor = null;
-          } else if (a.n === 3) hub.next();
+          } else if (a.n === 3) skip(1);
         }
       }
       render();
@@ -465,9 +502,50 @@
       }
     }
 
+    /* ---- Presses that start music ------------------------------------- */
+    /* Each marks what was pressed before the hub has heard of it. The real
+       hub client sets state.starting in the same breath, so the screen is
+       already saying "Starting ..." when the call returns; the mock, which
+       starts at once unless told to be slow, is already playing. */
+    function playKey(s) { return s.playback + '|' + (s.track ? s.track.id : ''); }
+    /* A second press while something is starting does not start something
+       else, but it is not met with silence either. */
+    function waitALittle() { homie.say('Hang on. The speaker is waking up.', 2500, true); }
+
+    function pressPlay() {
+      var s = store.get();
+      if (s.starting) { waitALittle(); return; }
+      if (s.playback === 'playing') { holds.hold(bPlay); hub.pause(); return; }
+      ui.chosen = { kind: 'play' };
+      hub.play();
+      if (!store.get().starting) ui.chosen = null;
+    }
+    function skip(dir) {
+      var s = store.get();
+      if (s.starting) { waitALittle(); return; }
+      if (s.playback === 'stopped') return;
+      // Lit until the song changes; Homie dashes now, not when the hub says so.
+      holds.hold(dir > 0 ? bNext : bPrev, 2500);
+      if (dir > 0) holds.hold(tabs[2], 2500);
+      if (homie.anticipate) homie.anticipate('skip', { dir: dir });
+      if (dir > 0) hub.next(); else hub.previous();
+    }
     function chooseQueue(index) {
-      if (!store.get().queue[index]) return;
+      var s = store.get();
+      var t = s.queue[index];
+      if (!t) return;
+      if (s.starting) { waitALittle(); return; }
+      ui.chosen = { kind: 'queue', id: t.qid };
       hub.playQueueItem(index);
+      if (store.get().starting) {
+        // Stay on the row that was pressed until the song begins. The
+        // knob goes back to the volume meanwhile.
+        ui.cursor = index;
+        ui.listFor = null;
+        ui.goNow = playKey(s);
+        return;
+      }
+      ui.chosen = null;
       ui.cursor = 0;
       ui.listFor = null;
       ui.screen = 'now';
@@ -481,20 +559,93 @@
       if (!s.zone || s.zone.id !== z.id) hub.tuneIn(z.id);
     }
     function choosePick(index) {
-      var p = store.get().picks[index];
+      var s = store.get();
+      var p = s.picks[index];
       if (!p) return;
-      ui.screen = 'now';
+      if (s.starting) { waitALittle(); return; }
+      ui.chosen = { kind: 'pick', id: p.id };
+      ui.pickCursor = index;
+      ui.screen = 'now';   // where to be once it is playing
       ui.listFor = null;
       hub.playPick(p.id);
+      if (!store.get().starting) ui.chosen = null;
+    }
+    /* ---- Adding a song from the search results ------------------------- */
+    /* ui.add follows this panel's own add:
+         'asking'   from the press until the hub answers. The row says Adding.
+         'landing'  the hub took it; the row has not shown up in up next yet
+         'late'     the hub never answered. If the song turns up after all,
+                    it is still pointed out.
+       seen is set when the 'added' event for it has arrived. */
+    var LANDING_MS = 8000, LATE_MS = 60000;
+    function asking() { return !!ui.add && ui.add.phase === 'asking'; }
+    function endAdd() { clearTimeout(addTimer); ui.add = null; }
+    function addPhase(phase, ms) {
+      ui.add.phase = phase;
+      clearTimeout(addTimer);
+      addTimer = setTimeout(function () { ui.add = null; render(); }, ms);
     }
     function chooseResult(index) {
-      var item = hub.voicePick(index);
-      if (!item) return;
-      ui.screen = 'queue';
-      // The mock answers at once with the new row. The real hub answers
-      // later: the row is pointed out when its 'added' event arrives.
-      if (item.qid) pointOut(item.qid);
-      else ui.awaitAdd = true;
+      var s = store.get();
+      var t = s.voice.results[index];
+      if (!t) return;
+      // One at a time. A second press is not met with silence.
+      if (s.adding || asking()) { homie.say(H.ADD_LINES.busy, 2500, true); return; }
+      if (s.starting) { waitALittle(); return; }
+      ui.resultCursor = index;
+      ui.note = '';
+      endAdd();
+      var mine = ui.add = { index: index, title: t.title, phase: 'asking', seen: false, from: ui.screen };
+      var sent = hub.voicePick(index, function (r) { if (ui.add === mine) addAnswered(mine, r); });
+      if (sent === null || sent === undefined) {   // it could not be sent at all
+        if (ui.add === mine) ui.add = null;
+        ui.note = "That didn't go through. Try again.";
+        return;
+      }
+      // Where to be when the search closes, which the hub does a moment
+      // before it answers. On a quiet speaker the song is played, not queued.
+      ui.screen = s.playback === 'stopped' ? 'now' : 'queue';
+      ui.listFor = null;
+    }
+    function addAnswered(mine, r) {
+      if (r.ok) {
+        ui.note = '';
+        ui.listFor = null;
+        if (r.started) {
+          // A quiet speaker plays it: now playing, by way of "Starting ...".
+          ui.add = null;
+          ui.screen = 'now';
+        } else {
+          ui.screen = 'queue';
+          if (mine.seen) ui.add = null;        // its row is already there, and marked
+          else {
+            addPhase('landing', LANDING_MS);
+            // Homie keeps saying so until the row is there ("Added ..." replaces it).
+            homie.say('Adding ' + mine.title + '\u2026', LANDING_MS, true);
+          }
+        }
+      } else {
+        ui.note = r.text || 'Not added.';
+        if (ui.screen === 'queue' || ui.screen === 'now') ui.screen = mine.from;   // back to where the search was opened
+        if (r.unanswered) addPhase('late', LATE_MS);
+        else ui.add = null;
+      }
+      render();
+    }
+    /* The hub says a song of this panel's has joined the queue. It names the
+       row when it can; when it cannot, look for the title. */
+    function landed(s, data) {
+      var qid = data.qid;
+      if (qid == null) {
+        var want = [data.title, ui.add ? ui.add.title : null];
+        for (var i = s.queue.length - 1; i >= 0 && qid == null; i--) {
+          if (want.indexOf(s.queue[i].title) >= 0) qid = s.queue[i].qid;
+        }
+      }
+      if (qid != null) pointOut(qid);
+      ui.note = '';                           // "no answer yet" is no longer true
+      if (asking()) ui.add.seen = true;       // the answer is still to come
+      else endAdd();
     }
     function pointOut(qid) {
       ui.newQid = qid;
@@ -555,12 +706,20 @@
       setText(chipSource, t.source || '');
       chipSource.style.display = t.source ? '' : 'none';
       var paused = s.playback === 'paused';
-      if (changed('now.paused', paused)) {
+      var st = !!s.starting;
+      if (changed('now.paused', paused + '|' + st)) {
         now.classList.toggle('hp-paused', paused);
-        chipState.style.display = paused ? '' : 'none';
+        chipState.style.display = paused || st ? '' : 'none';
+        setText(chipState, st ? 'Starting' : 'Paused');
         clear(bPlay);
-        bPlay.appendChild(S.icon(paused ? 'play' : 'pause', DARK, 3));
-        bPlay.appendChild(el('span', null, paused ? 'Play' : 'Pause'));
+        bPlay.classList.toggle('is-waiting', st);
+        if (st) {
+          bPlay.appendChild(el('span', null, 'Starting'));
+          bPlay.appendChild(H.dots());
+        } else {
+          bPlay.appendChild(S.icon(paused ? 'play' : 'pause', DARK, 3));
+          bPlay.appendChild(el('span', null, paused ? 'Play' : 'Pause'));
+        }
       }
       var next = s.queue[0];
       setText(peekTitle, next ? next.title : 'Nothing queued');
@@ -571,18 +730,53 @@
       if (!s.track) return;
       var t = s.track, p = H.livePosition(s), d = t.duration;
       var timed = H.hasLength(t);
-      var mode = timed ? 'timed' : (t.live ? 'live' : 'open');
+      var st = s.starting;
+      var mode = st ? 'starting' : (timed ? 'timed' : (t.live ? 'live' : 'open'));
       if (changed('now.mode', mode)) {
-        bar.style.display = timed ? '' : 'none';
-        times.style.display = t.live ? 'none' : '';
-        liveRow.style.display = t.live ? 'flex' : 'none';
+        bar.style.display = timed && !st ? '' : 'none';
+        times.style.display = t.live || st ? 'none' : '';
+        liveRow.style.display = t.live && !st ? 'flex' : 'none';
+        startRow.style.display = st ? 'flex' : 'none';
       }
+      // What is on its way takes the place of the bar until it begins.
+      if (st) { setText(startWhat, st.title || 'the music'); return; }
       if (t.live) { setText(liveOn, 'This song has been on for ' + H.clock(p)); return; }
       var w = timed ? Math.round(Math.min(1, p / d) * 1000) / 10 + '%' : '0%';
       if (changed('now.bar', w)) barFill.style.width = w;
       setText(tElapsed, H.clock(p));
       setText(tLeft, timed ? '-' + H.clock(d - p) : '');
     }
+
+    /* A list row, marked as the one that is starting (with its own label),
+       softened because another is, or neither. */
+    function markRow(row, starting, soft, label, restLabel) {
+      row.classList.toggle('is-starting', starting);
+      row.classList.toggle('is-soft', soft);
+      var act = row.querySelector('.hp-row-act');
+      if (!act) return;
+      if (starting) {
+        if (act.firstChild && act.firstChild.nodeValue === label) return;
+        clear(act);
+        act.appendChild(document.createTextNode(label));
+        act.appendChild(H.dots());
+      } else setText(act, restLabel);
+    }
+    /* Which of a list of things is the one starting: the one this panel
+       pressed, or, when another screen started it, the one with its name. */
+    function startingIndex(s, list, kind, idOf) {
+      var st = s.starting, found = -1;
+      if (!st) return -1;
+      list.forEach(function (item, i) {
+        if (found >= 0) return;
+        if (ui.chosen ? (ui.chosen.kind === kind && ui.chosen.id === idOf(item)) : (!!st.title && item.title === st.title)) found = i;
+      });
+      return found;
+    }
+    function startKey(s) {
+      var st = s.starting;
+      return st ? st.title + '|' + (ui.chosen ? ui.chosen.kind + ':' + ui.chosen.id : '') : '';
+    }
+    function startTitle(s) { return 'Starting ' + (s.starting.title || 'the music'); }
 
     function renderQueue(s) {
       var ids = s.queue.map(function (t) { return t.qid + ':' + (t.votes || 0); }).join(',');
@@ -611,14 +805,27 @@
       if (ui.cursor >= s.queue.length) ui.cursor = Math.max(0, s.queue.length - 1);
       // The highlight only shows while the knob is scrolling this list.
       var listing = ui.listFor === 'queue';
-      if (changed('queue.sel', (listing ? ui.cursor : 'off') + '|' + ui.newQid)) {
+      var st = s.starting;
+      // A song this panel added is on its way to this list.
+      var landing = !st && !!ui.add && ui.add.phase !== 'late' && !ui.add.seen;
+      setText(qTitle, st ? startTitle(s) : (landing ? 'Adding ' + ui.add.title : 'Up next'));
+      qDots.style.display = st || landing ? '' : 'none';
+      queue.classList.toggle('is-starting', !!st || landing);
+      if (changed('queue.sel', (listing ? ui.cursor : 'off') + '|' + ui.newQid + '|' + startKey(s))) {
+        var going = startingIndex(s, s.queue, 'queue', function (t) { return t.qid; });
+        var fresh = -1;
         for (var i = 0; i < qList.children.length; i++) {
           var c = qList.children[i];
           if (!c.classList.contains('hp-row')) continue;
-          c.classList.toggle('is-sel', listing && i === ui.cursor);
-          c.classList.toggle('is-new', !!ui.newQid && s.queue[i] && s.queue[i].qid === ui.newQid);
+          c.classList.toggle('is-sel', listing && !st && i === ui.cursor);
+          var isNew = !!ui.newQid && !!s.queue[i] && s.queue[i].qid === ui.newQid;
+          if (isNew) fresh = i;
+          c.classList.toggle('is-new', isNew);
+          markRow(c, i === going, !!st && i !== going, 'Starting', 'Play now');
         }
         if (listing) keepInView(qList, ui.cursor);
+        else if (going >= 0) keepInView(qList, going);
+        else if (fresh >= 0) keepInView(qList, fresh);   // a row just added is usually below the fold
       }
     }
 
@@ -705,10 +912,10 @@
             var list = el('div', 'hp-list');
             v.results.forEach(function (t, i) {
               var row = trackRow(t, { action: 'Add to queue' });
-              row.addEventListener('click', function (e) {
+              // One tap adds it: there is nothing else a result is for.
+              row.addEventListener('click', function () {
                 touched();
-                if (ui.resultCursor === i && e.target.classList.contains('hp-row-act')) chooseResult(i);
-                else ui.resultCursor = i;
+                chooseResult(i);
                 render();
               });
               list.appendChild(row);
@@ -718,10 +925,20 @@
         }
         keys['voice.sel'] = null;
       }
-      if (v.phase === 'results' && v.results.length && changed('voice.sel', ui.resultCursor)) {
+      var picked = ui.add && ui.add.phase !== 'late' ? ui.add.index : -1;
+      if (v.phase === 'results' && v.results.length && changed('voice.sel', ui.resultCursor + '|' + picked)) {
         var rl = voiceBody.querySelector('.hp-list');
-        for (var r = 0; r < rl.children.length; r++) rl.children[r].classList.toggle('is-sel', r === ui.resultCursor);
+        for (var r = 0; r < rl.children.length; r++) {
+          rl.children[r].classList.toggle('is-sel', r === ui.resultCursor);
+          // The one just pressed says so until the hub has answered.
+          markRow(rl.children[r], r === picked, picked >= 0 && r !== picked, 'Adding', 'Add to queue');
+        }
         keepInView(rl, ui.resultCursor);
+      }
+      var note = v.phase === 'results' ? ui.note : '';
+      if (changed('voice.note', note)) {
+        setText(voiceNote, note);
+        voice.classList.toggle('has-note', !!note);
       }
     }
 
@@ -771,7 +988,10 @@
     }
 
     function renderIdle(s) {
-      setText(iHead.firstChild, 'Pick something for ' + (s.zone ? s.zone.name : 'this speaker'));
+      var st = s.starting;
+      setText(iHead.firstChild, st ? startTitle(s) : 'Pick something for ' + (s.zone ? s.zone.name : 'this speaker'));
+      iDots.style.display = st ? '' : 'none';
+      idle.classList.toggle('is-starting', !!st);
       if (changed('idle.picks', s.picks.map(function (p) { return p.id; }).join(','))) {
         clear(picksBox);
         if (!s.picks.length) {
@@ -784,6 +1004,9 @@
           var text = el('div');
           text.appendChild(el('b', null, p.title));
           text.appendChild(el('span', null, p.note || ''));
+          var badge = el('em', null, 'Starting');
+          badge.appendChild(H.dots());
+          text.appendChild(badge);
           b.appendChild(text);
           b.addEventListener('click', function () { touched(); ui.pickCursor = i; choosePick(i); render(); });
           picksBox.appendChild(b);
@@ -791,12 +1014,18 @@
         keys['idle.sel'] = null;
       }
       if (ui.pickCursor >= s.picks.length) ui.pickCursor = Math.max(0, s.picks.length - 1);
-      var choosing = ui.listFor === 'idle';
-      if (changed('idle.sel', choosing ? ui.pickCursor : 'off')) {
+      var choosing = ui.listFor === 'idle' && !st;
+      if (changed('idle.sel', (choosing ? ui.pickCursor : 'off') + '|' + startKey(s))) {
+        var going = startingIndex(s, s.picks, 'pick', function (p) { return p.id; });
         for (var i = 0; i < picksBox.children.length; i++) {
-          if (picksBox.children[i].classList.contains('hp-pick')) picksBox.children[i].classList.toggle('is-sel', choosing && i === ui.pickCursor);
+          var tile = picksBox.children[i];
+          if (!tile.classList.contains('hp-pick')) continue;
+          tile.classList.toggle('is-sel', choosing && i === ui.pickCursor);
+          tile.classList.toggle('is-starting', i === going);
+          tile.classList.toggle('is-soft', !!st && i !== going);
         }
         if (choosing) keepInView(picksBox, ui.pickCursor);
+        else if (going >= 0) keepInView(picksBox, going);
       }
     }
 
@@ -837,18 +1066,21 @@
       listening: 'Say a song, an artist or a mood',
       thinking: 'Back to cancel',
       results: ['Knob is choosing', 'press to add \u00b7 back to cancel'],
+      adding: 'Adding it to up next \u00b7 hang on',
       resultsNone: 'Hold search to try again \u00b7 back to leave',
       error: 'Hold search to try again \u00b7 back to leave',
-      unavailable: 'Back to leave'
+      unavailable: 'Back to leave',
+      starting: 'The speaker is waking up \u00b7 turn for volume'
     };
     function hintKeyFor(s, scr) {
       if (scr === 'voice') {
         var v = s.voice;
         if (v.phase === 'error') return v.reason === 'unavailable' ? 'unavailable' : 'error';
-        if (v.phase === 'results') return v.results.length ? 'results' : 'resultsNone';
+        if (v.phase === 'results') return s.adding ? 'adding' : (v.results.length ? 'results' : 'resultsNone');
         return v.phase;
       }
       if (scr === 'zones') return s.zone ? 'zones' : 'zonesFirst';
+      if (s.starting && ui.listFor !== scr) return 'starting';
       if (scr === 'queue') return ui.listFor === 'queue' ? 'queueList' : 'queue';
       if (scr === 'idle') return ui.listFor === 'idle' ? 'idleList' : (s.picks.length ? 'idle' : 'idleEmpty');
       return s.playback === 'paused' ? 'nowPaused' : 'now';
@@ -857,6 +1089,7 @@
     function render() {
       var s = store.get();
       var scr = activeScreen(s);
+      if (s.voice.phase !== 'results') ui.note = '';
 
       if (changed('screen', scr)) {
         Object.keys(screens).forEach(function (k) { screens[k].classList.toggle('is-on', k === scr); });
@@ -914,10 +1147,21 @@
       // Results have just arrived for this panel's search: the wait before
       // they close by themselves starts now, not when the button was let go.
       if (s.voice.phase === 'results' && prev.voice.phase !== 'results' && s.voice.owner === hub.id) ui.rearm = true;
-      if (e && (!prev.event || prev.event.seq !== e.seq)) {
-        if (e.type === 'added' && ui.awaitAdd && !e.data.by) {
-          ui.awaitAdd = false;
-          pointOut(e.data.qid);
+      var fresh = !!e && (!prev.event || prev.event.seq !== e.seq);
+      // What was starting has begun, or has given up.
+      if (prev.starting && !s.starting) {
+        if (ui.goNow !== null) {
+          // A song from the queue: over to now playing once it is on. If it
+          // never began, the list stays up to choose from again.
+          var began = !(fresh && e.type === 'stalled') && playKey(s) !== ui.goNow;
+          if (began) { ui.screen = 'now'; ui.cursor = 0; ui.listFor = null; }
+          ui.goNow = null;
+        }
+        ui.chosen = null;
+      }
+      if (fresh) {
+        if (e.type === 'added' && ui.add && (e.data.by || null) === (s.me.name || null)) {
+          landed(s, e.data);
         } else if ((e.type === 'added' && e.data.by) || e.type === 'boost') {
           ui.newQid = e.data.qid;
           clearTimeout(newTimer);
@@ -962,7 +1206,9 @@
       destroy: function () {
         unsubscribe();
         if (saver) saver.destroy();
-        [cycleTimer, resumeTimer, hotTimer, newTimer, listTimer, popTimer].forEach(clearTimeout);
+        holds.destroy();
+        stopPress();
+        [cycleTimer, resumeTimer, hotTimer, newTimer, listTimer, popTimer, addTimer].forEach(clearTimeout);
         [howTimer, meterTimer, progressTimer].forEach(clearInterval);
         if (stopInput) stopInput();
       }

@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Homie animation parts</title>
+<link rel="icon" href="data:,">
+<style>
+  body { margin: 0; padding: 16px 20px 60px; background: #15121f; color: #dfe3f5; font: 13px/1.4 system-ui, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 22px 0 8px; color: #9aa3c8; font-weight: 600; }
+  p { margin: 0 0 8px; color: #9aa3c8; max-width: 70ch; }
+  a { color: #8fd0ff; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  figure { margin: 0; background: #1d2040; border-radius: 6px; padding: 4px 4px 3px; text-align: center; }
+  figcaption { font-size: 11px; color: #b9c0e0; margin-top: 2px; }
+  canvas { display: block; image-rendering: pixelated; margin: 0 auto; }
+</style>
+</head>
+<body>
+<h1>Homie animation parts</h1>
+<p>Every pose of each part, every prop and every effect the animation library adds, drawn by the same code that draws the animations. This is the vocabulary a new animation is written in. <a href="index.html">Back to the gallery</a>.</p>
+<div id="out"></div>
+
+<script src="../js/sprites.js"></script>
+<script src="../js/characters.js"></script>
+<script src="engine.js"></script>
+<script src="art.js"></script>
+<script>
+(function () {
+  var H = window.Homie, S = H.sprites, A = H.anim;
+  var ch = H.characters.byId[H.characters.defaultId];
+  var out = document.getElementById('out');
+  var scale = /[?&]scale=(\d+)/.exec(location.search);
+  scale = scale ? +scale[1] : 3;
+
+  function section(title) {
+    var h = document.createElement('h2'); h.textContent = title; out.appendChild(h);
+    var row = document.createElement('div'); row.className = 'row'; out.appendChild(row);
+    return row;
+  }
+  function pose(row, label, p) {
+    var anim = A._compile({ id: 'x', ms: 400, def: { ms: 400, frames: [p] } }, ch, '');
+    var c = document.createElement('canvas');
+    c.width = S.W; c.height = S.H;
+    c.style.width = S.W * scale + 'px'; c.style.height = S.H * scale + 'px';
+    S.drawPose(c.getContext('2d'), ch, anim.frames[0], false);
+    var f = document.createElement('figure');
+    f.appendChild(c);
+    var cap = document.createElement('figcaption'); cap.textContent = label; f.appendChild(cap);
+    row.appendChild(f);
+  }
+  function glyph(row, name) {
+    var g = S.FX[name], c = document.createElement('canvas');
+    c.width = g[0].length + 2; c.height = g.length + 2;
+    c.style.width = c.width * scale + 'px'; c.style.height = c.height * scale + 'px';
+    var ctx = c.getContext('2d');
+    
+    for (var r = 0; r < g.length; r++) for (var x = 0; x < g[r].length; x++) {
+      var col = ch.palette[g[r].charAt(x)];
+      if (g[r].charAt(x) === '.' || !col) continue;
+      ctx.fillStyle = col; ctx.fillRect(x + 1, r + 1, 1, 1);
+    }
+    var f = document.createElement('figure');
+    f.appendChild(c);
+    var cap = document.createElement('figcaption'); cap.textContent = name; f.appendChild(cap);
+    row.appendChild(f);
+  }
+
+  var row = section('Arms (armL, armR)');
+  Object.keys(ch.parts.arm.v).forEach(function (n) { pose(row, n, { armL: n, armR: n }); });
+  row = section('Legs');
+  Object.keys(ch.parts.legs.v).forEach(function (n) {
+    var y = { sit: 3, splay: 5, split: 5, squat: 2, toes: -1 }[n] || 0;
+    pose(row, n + (y ? ' (y ' + y + ')' : ''), { legs: n, y: y });
+    if (/L$/.test(n)) pose(row, n.replace(/L$/, 'R'), { legs: n.replace(/L$/, 'R'), y: y });
+  });
+  row = section('Eyes');
+  Object.keys(ch.parts.eyes.v).concat(['left', 'right', 'up']).forEach(function (n) { pose(row, n, { eyes: n }); });
+  pose(row, 'eyeR: blink (wink)', { eyeR: 'blink' });
+  row = section('Mouths');
+  Object.keys(ch.parts.mouth.v).forEach(function (n) { pose(row, n, { mouth: n }); });
+  row = section('Face screen (face)');
+  Object.keys(S.FX).filter(function (k) { return k.indexOf('F_') === 0; }).forEach(function (k) { pose(row, k.slice(2), { face: k.slice(2) }); });
+  row = section('Turned (rot)');
+  pose(row, 'rot 1', { rot: 1, eyes: 'sleep' });
+  pose(row, 'rot 2', { rot: 2, armL: 'up', armR: 'up' });
+  pose(row, 'rot 3', { rot: 3, armL: 'out' });
+  pose(row, 'rot 1, jump 6', { rot: 1, jump: 6, armL: 'up', armR: 'up' });
+
+  var hats = [], held = [], both = [];
+  Object.keys(A.PROPS).forEach(function (k) {
+    var p = A.PROPS[k];
+    if (p.b) both.push(k);
+    if (p.g && !p.b) (/^(party|santa|nightcap|elf|cowboy|fedora|tophat|crown|beanie|cap|chef|wizard|witch|bunny|antlers|halo|flower|hairbow|gradcap|propA|propB|viking|beret|hardhat|mohawk|brolly|birdA|birdB|bookhat)$/.test(k) ? hats : held).push(k);
+  });
+  row = section('Worn on his head (hat)');
+  hats.forEach(function (k) { pose(row, k, { hat: k }); });
+  row = section('Held in one hand (L, R), shown in his right hand with the arm out, and his left with it up');
+  held.forEach(function (k) { pose(row, k, { armR: 'out', R: k, armL: 'up', L: k }); });
+  row = section('Held in both hands (B)');
+  both.forEach(function (k) { pose(row, k, { armL: 'fwd', armR: 'fwd', B: k }); });
+  row = section('Every other glyph (at, back, fx)');
+  Object.keys(S.FX).filter(function (k) { return !A.PROPS[k] && !/^(F_|E_|A_|_)/.test(k); }).forEach(function (k) { glyph(row, k); });
+})();
+</script>
+</body>
+</html>

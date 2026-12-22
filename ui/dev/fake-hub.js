@@ -47,11 +47,32 @@
  *   /fake/set?latency=150            delay every frame, each way
  *   /fake/set?volLag=300             change the volume this long after the
  *                                    command, as a slow music system does
+ *   /fake/set?startMs=6000           how long a speaker takes to begin playing
+ *                                    (3000 by default; 0 for at once). Until
+ *                                    then state.starting is set, as in
+ *                                    PROTOCOL.md, "Starting something"
+ *   /fake/set?start=stall            the next starts never begin: 'stalled'
+ *                                    after stallMs (25000 by default)
+ *   /fake/set?start=refuse           the music system refuses them: an error
+ *                                    reply a moment after the command
+ *   /fake/set?start=ok               back to starting properly
+ *   /fake/set?addMs=12000            how long the hub takes to answer an add
+ *                                    to a playing speaker (2000 by default):
+ *                                    it answers only once the music system
+ *                                    has the song
+ *   /fake/set?addedMs=3000           how long after that answer the row and
+ *                                    its 'added' event turn up (1000)
+ *   /fake/set?addQid=0               the 'added' event does not name the row
+ *   /fake/set?add=refuse             the music system refuses adds: an error
+ *                                    reply
+ *   /fake/set?add=silent             adds are never answered and never arrive
+ *   /fake/set?add=ok                 back to adding properly
  *   /fake/drop                       cut every connection (screens reconnect)
  *   /fake/down?ms=8000               cut them and refuse new ones for a while
  *   /fake/guest?do=add&name=Priya&zone=downstairs
  *                                    a guest does something: add, skip, back,
- *                                    boost, up, down, loud, tune, pause, play
+ *                                    boost, up, down, loud, tune, pause, play,
+ *                                    stop (to get back to a quiet speaker)
  */
 'use strict';
 
@@ -71,7 +92,7 @@ var PORT = Number(arg('port', 8378));
 var HOST = arg('host', '127.0.0.1');
 var SKEW = Number(arg('skew', 400 * 86400000 + 4321));
 
-var opt = { messy: true, voice: 'stt', voiceOwner: false, errorMs: 500, picks: true, queue: 'all', zones: 16, latency: 0, volLag: 0, sttMs: 1500, hear: '' };
+var opt = { messy: true, voice: 'stt', voiceOwner: false, errorMs: 500, picks: true, queue: 'all', zones: 16, latency: 0, volLag: 0, sttMs: 1500, hear: '', startMs: 3000, start: 'ok', stallMs: 25000, addMs: 2000, addedMs: 1000, add: 'ok', addQid: true };
 var HEARD = ['stairwell disco', 'the cushion kings', 'slow songs for sunday', 'xylophone zebra quartz'];
 var heardAt = 0;
 var lastVoice = null;   // { bytes, type, webm, from, data } of the last recording received
@@ -88,6 +109,11 @@ vm.createContext(box);
 });
 var H = box.window.Homie;
 var house = H.createMockHouse();
+function applyStartup() {
+  var outcome = opt.start === 'stall' || opt.start === 'refuse' ? opt.start : 'ok';
+  house.startup({ ms: Number(opt.startMs) || 0, outcome: outcome, stallMs: Number(opt.stallMs) || 25000 });
+}
+applyStartup();
 
 /* ---- Making the data awkward --------------------------------------------- */
 var LONG = {
@@ -153,8 +179,15 @@ function extraZones() {
 }
 function dressState(s, conn) {
   var o = Object.assign({}, s);
+  delete o.adding;   // the mock's own bookkeeping, not something a hub sends
   o.positionAt = s.positionAt + SKEW;
   if (s.event) o.event = Object.assign({}, s.event, { at: s.event.at + SKEW });
+  if (!opt.addQid && o.event && o.event.type === 'added') o.event.data = Object.assign({}, o.event.data, { qid: null });
+  if (s.starting) {
+    // The hub's clock, and the title as this hub would show that song.
+    var known = house.catalogue.filter(function (t) { return t.title === s.starting.title; })[0];
+    o.starting = { title: known ? dressTrack(known).title : s.starting.title, by: s.starting.by, at: s.starting.at + SKEW };
+  }
   o.track = dressTrack(s.track);
   if (opt.messy && o.track && !(LONG[s.track.id] || {}).keepGenres) o.bpm = null;
   var queue = s.queue;
@@ -263,14 +296,45 @@ function sttHeard(conn, info) {
   });
   return true;
 }
-function sttPick(conn, index) {
+function sttResult(conn, index) {
   var zone = sttMine(conn);
-  if (!zone || stt[zone].phase !== 'results') return false;
-  var track = stt[zone].results[index];
-  if (!track) return false;
-  sttClose(zone);
-  conn.hub.enqueue(track);
-  return true;
+  if (!zone || stt[zone].phase !== 'results') return null;
+  return stt[zone].results[index] || null;
+}
+
+/* ---- Adding a song, the real hub's way -------------------------------------- */
+/* The hub answers an add only once the music system has taken the song
+   (addMs). On a playing speaker the row, and the 'added' event that names
+   it, follow a little later (addedMs). A quiet speaker plays the song
+   instead: "starting" is set at once and the start switches decide the
+   rest. taken, when given, runs at the moment the song is accepted (a voice
+   search closes then, not before). A second add from the same screen while
+   one is in flight is refused. */
+function addSong(conn, reply, track, taken) {
+  var hub = conn.hub;
+  if (conn.addBusy) { reply(false, 'Homie is already adding a song from this screen.'); return; }
+  var mode = opt.add === 'refuse' || opt.add === 'silent' ? opt.add : 'ok';
+  var ms = Number(opt.addMs) || 0;
+  var free = function (after, fn) {
+    conn.addBusy = true;
+    setTimeout(function () { conn.addBusy = false; if (fn && !conn.gone) fn(); }, after);
+  };
+  if (mode === 'silent') { free(30000); return; }
+  if (mode === 'refuse') { free(Math.max(300, ms), function () { reply(false, 'The music system did not accept that.'); }); return; }
+  if (hub.store.get().playback === 'stopped') {
+    var started = hub.enqueue(track);
+    free(started === false ? 300 : ms, function () {
+      if (started === false) { reply(false, 'The music system did not accept that.'); return; }
+      if (taken) taken();
+      reply(true);
+    });
+    return;
+  }
+  free(ms, function () {
+    if (taken) taken();
+    reply(true);
+    setTimeout(function () { hub.enqueue(track); }, Number(opt.addedMs) || 0);
+  });
 }
 function receiveVoice(req, res, id) {
   var conn = conns.filter(function (c) { return c.hub && c.hub.id === id; })[0];
@@ -302,12 +366,25 @@ function onCmd(conn, msg) {
     if (msg.name === 'voiceStop') { sttStop(conn); reply(true); return; }
     if (msg.name === 'voiceCancel') { var mineZone = sttMine(conn); if (mineZone) sttClose(mineZone); reply(true); return; }
     if (msg.name === 'voicePick') {
-      if (sttPick(conn, Number(a.index))) reply(true); else reply(false, 'That search has closed.');
+      var found = sttResult(conn, Number(a.index));
+      var searchZone = sttMine(conn);
+      if (!found) { reply(false, 'That result is no longer on offer.'); return; }
+      addSong(conn, reply, found, function () { sttClose(searchZone); });
       return;
     }
   }
+  // A start the music system refuses: "starting" shows for a moment, then
+  // the command is answered with an error.
+  var refused = function () { setTimeout(function () { reply(false, 'The music system did not accept that.'); }, 300); };
   var simple = { tuneOut: 1, play: 1, pause: 1, toggle: 1, stop: 1, next: 1, previous: 1, voiceStop: 1, voiceCancel: 1 };
-  if (simple[msg.name]) { hub[msg.name](); reply(true); return; }
+  if (simple[msg.name]) {
+    if (msg.name === 'play' && hub.store.get().playback === 'stopped' && !hub.store.get().queue.length && !opt.picks) {
+      reply(false, 'Nothing to play yet. Pick something first.');
+      return;
+    }
+    if (hub[msg.name]() === false) refused(); else reply(true);
+    return;
+  }
   switch (msg.name) {
     case 'tuneIn':
       if (String(a.zone).indexOf('extra-') === 0) { reply(false, 'That speaker is not available.'); return; }
@@ -319,17 +396,24 @@ function onCmd(conn, msg) {
     // while a knob is still turning.
     case 'setVolume': later(function () { hub.setVolume(Number(a.volume)); }); break;
     case 'nudgeVolume': later(function () { hub.nudgeVolume(Number(a.delta) || 0); }); break;
-    case 'playQueueItem': hub.playQueueItem(Number(a.index)); break;
+    case 'playQueueItem':
+      if (!hub.store.get().queue[Number(a.index)]) { reply(false, 'That song is no longer in the queue.'); return; }
+      if (hub.playQueueItem(Number(a.index)) === false) { refused(); return; }
+      break;
     case 'boost': hub.boost(Number(a.index)); break;
     case 'enqueue':
       var wanted = a.track && house.catalogue.filter(function (t) { return t.id === a.track.id; })[0];
       if (!wanted) { reply(false, 'Homie could not find that song.'); return; }
-      if (!hub.enqueue(wanted)) { reply(false, 'Tune in to a speaker first.'); return; }
-      break;
+      if (!hub.store.get().zone) { reply(false, 'Tune in to a speaker first.'); return; }
+      addSong(conn, reply, wanted);
+      return;
     case 'search':
       hub.search(String(a.text || ''), function (found) { reply(true, found.map(dressTrack)); });
       return;
-    case 'playPick': hub.playPick(a.id); break;
+    case 'playPick':
+      if (!hub.store.get().picks.some(function (p) { return p.id === a.id; })) { reply(false, 'That pick is no longer on offer.'); return; }
+      if (hub.playPick(a.id) === false) { refused(); return; }
+      break;
     case 'voiceStart':
       if (opt.voice === 'on') { hub.voiceStart(); break; }
       // Not there yet: an error for a moment, then off again.
@@ -411,7 +495,7 @@ function guestDo(q) {
     add: function () { g.guestAdd(name); }, skip: function () { g.next(); }, back: function () { g.previous(); },
     boost: function () { g.boost(Math.max(1, g.store.get().queue.length - 1)); },
     up: function () { g.nudgeVolume(6); }, down: function () { g.nudgeVolume(-6); }, loud: function () { g.setVolume(92); },
-    pause: function () { g.pause(); }, play: function () { g.play(); }, tune: function () {}
+    pause: function () { g.pause(); }, play: function () { g.play(); }, stop: function () { g.stop(); }, tune: function () {}
   };
   if (!acts[q.do]) return false;
   acts[q.do]();
@@ -471,9 +555,10 @@ var server = http.createServer(function (req, res) {
     Object.keys(q).forEach(function (k) {
       if (!(k in opt)) return;
       if (typeof opt[k] === 'boolean') opt[k] = !(q[k] === '0' || q[k] === 'false' || q[k] === 'off');
-      else if (k === 'voice' || k === 'hear' || (k === 'queue' && q[k] === 'all')) opt[k] = q[k];
+      else if (k === 'voice' || k === 'hear' || k === 'start' || k === 'add' || (k === 'queue' && q[k] === 'all')) opt[k] = q[k];
       else opt[k] = Number(q[k]) || 0;
     });
+    applyStartup();
     pushAll();
     json(res, 200, opt);
     return;
