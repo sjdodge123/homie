@@ -84,7 +84,32 @@ accounts live in local config files that are ignored by git.
 - [x] Panel finds the hub by itself after a restart
 - [x] Voice search from the panel: hold a button, say a song, pick a result
       (local speech-to-text, music lowered while listening)
-- [ ] Capture receiver audio and play it on other groups
+- [x] Two panels on one hub
+- [x] An always-on Linux box as the Bluetooth bridge, in place of a phone
+      (a panel got its address from the home router through it and reached
+      the hub; about 170 KB a second, no lost pings at close range). The
+      service is in `bridge/`. A panel is paired from its own side over USB.
+- [ ] Find how far a panel can be from the bridge
+- [ ] A panel with no bridge paired shows how to pair it, and holding the
+      small fifth button for five seconds opens pairing again on a panel
+      that has one. The bridges it already has are kept; pairing closes by
+      itself after three minutes, or on a second hold. Homie cups an ear
+      while pairing is open, thinks while a device is part-way through, and
+      cheers when it has paired. (On a Car Thing: the hold, the screen and
+      pairing closing by itself all work. Not yet seen there: a device
+      actually pairing through the screen, on a new panel or after a hold.)
+- [ ] Update a panel without the build machine: the hub holds signed
+      builds, and a panel plugged into any computer offers the newest on
+      its own screen (written; the hub side runs live, the panel side has
+      only run against stand-in tools)
+- [ ] Show the now-playing board on a Chromecast screen (the hub lists the
+      screens and has commands to show and stop the board; proven with
+      stand-ins and by listing real screens, never yet shown on one)
+- [ ] Notice music a speaker is playing that Homie did not start, such as a
+      cast from another app (in the hub's state; proven with stand-ins, not
+      yet seen with a real cast, and no screen shows it yet)
+- [ ] Capture receiver audio and play it on other groups (`capture/` holds
+      a small stream server proven with test signals only)
 
 ### What the panel looks like to a web page
 
@@ -107,9 +132,70 @@ Measured on a Car Thing running the test firmware in `firmware/`:
 - **Use a direct USB-C to USB-C data cable.** With a USB-A cable and adapter
   the Car Thing was detected but dropped off USB when entering burn mode.
 - **The first boot after flashing takes several minutes.**
+- **The panel's browser keeps its own pages for years.** Files in the Nix
+  store are all dated 1970, and a browser treats a page that old as never
+  changing. A panel went on showing the waiting page it was first flashed
+  with through three firmware updates, while `curl` on the panel showed the
+  new one. The kiosk now gives each build its own browser cache. When a
+  change to a panel page seems to do nothing, check what the browser itself
+  has, through its debugging port, not what the web server sends.
 - **Stock nixos-superbird breaks the host's internet on macOS** while the
   panel is plugged in. `firmware/flake.nix` turns off the DHCP options that
   cause it.
+
+## Updating panels
+
+A panel is first flashed, and can always be changed, over its cable from the
+machine that builds the firmware (`scripts/push-firmware.sh`). After that it
+can also update itself from the hub:
+
+1. `scripts/publish-firmware.sh` builds the firmware, signs it and uploads
+   it to the hub. The first run makes a signing key and an upload token in
+   `firmware/keys/` (ignored by git; keep the key, and keep it private).
+   Copy the upload token into the hub's firmware folder as `upload-token`,
+   and install that first build on each panel by cable so it has the
+   matching public key.
+2. Plug a panel into any computer's USB port. If the hub holds a later
+   version than the panel runs (`superbird.version` in
+   `firmware/panel.nix`, so raise it before publishing), the panel says
+   "Update ready". The knob installs it; back leaves it for later.
+
+The cable is the cue and the power. The build itself comes from the hub
+over the panel's Bluetooth link, because a computer does not pass a
+panel's traffic on unless it has been set up to. A small change takes
+seconds; a change to something large, such as the browser, is hundreds of
+megabytes and takes the best part of an hour. The panel has to be in reach
+of its bridge.
+
+A panel only accepts builds signed with the key in its own firmware, so the
+hub cannot give it anything else. A download that stops changes nothing. If
+the new version's screen or Bluetooth link does not come back within three
+minutes, the panel returns to the version it had and does not offer that
+build again. A change to the kernel still needs a reflash.
+
+## A name and https at home
+
+Panels reach the hub by its address and plain http, and need nothing more.
+People are better served by a name, and a desktop or phone browser only
+allows the microphone on an https page, so voice search there needs one.
+
+The hub's plain address already gives each device its page: a phone gets
+the remote, anything bigger gets the panel filling the window. To put that
+behind `https://homie.example.com` for the house only:
+
+1. Run a stock nginx with `hub/web/nginx.conf` and a certificate for the
+   name. A certificate for a name that only resolves at home has to come
+   from a DNS challenge; one you already renew for the domain will do.
+2. Give that container ports 80 and 443 on an address inside the house that
+   the router forwards nothing to. If the server's own web ports are taken
+   (a NAS's own pages usually hold them), give the container an address of
+   its own with a macvlan network, plus an ordinary bridge network to reach
+   the hub by, since a macvlan container cannot talk to its own host.
+3. Point the name at that address in the home's own DNS only.
+
+Nothing here is reachable from outside, so the hub still has no sign-in.
+Do not publish the name through a tunnel or a forwarded port without
+putting one in front of it.
 
 ## Getting the flashing tools
 
