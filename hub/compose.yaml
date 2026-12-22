@@ -54,7 +54,11 @@ services:
       - HOMIE_STATE_DIR=/state
     volumes:
       - ${HOMIE_DATA_DIR:-./data}/firmware:/firmware
-      - ${HOMIE_DATA_DIR:-./data}/hub:/state
+      # A volume Docker makes by itself, not a folder beside the others: a
+      # hub that is already running gains it on its next start with nothing
+      # to create first. (A missing folder stops the container appearing at
+      # all on some NAS systems.) "docker compose down -v" would delete it.
+      - homie-state:/state
 
   # Optional: only needed for the YouTube Music source. Google requires a
   # "proof of origin" token before anything plays, and this generates them.
@@ -89,6 +93,7 @@ services:
 
 volumes:
   hf-hub-cache:
+  homie-state:
 
 # If port 8095 is already taken on your server, Music Assistant stops at
 # startup with "address already in use" and has no setting you can reach to
