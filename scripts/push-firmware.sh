@@ -60,6 +60,13 @@ docker run --privileged --rm \
     echo "copying to the panel (only what it does not have yet)"
     nix copy --no-check-sigs --to "ssh://root@$PANEL" "$system"
 
+    # A panel new enough to have the command shows its do-not-unplug screen
+    # while it switches, and has it taken down again however this ends.
+    version="$(nix eval --raw ".#nixosConfigurations.superbird.config.superbird.version" 2>/dev/null || true)"
+    say() { panel "command -v homie-update >/dev/null && homie-update say $1 $version" >/dev/null 2>&1 || true; }
+    trap "say none" EXIT
+    say installing
+
     echo "switching"
     # Run the switch as its own unit: it restarts the network and the screen,
     # and must not die if this connection drops for a moment.
@@ -71,6 +78,8 @@ docker run --privileged --rm \
     done
     panel "journalctl -u homie-switch --no-pager -n 12 | cut -c1-160" || true
     if [ "$(panel readlink -f /run/current-system)" = "$system" ]; then
+      say done
+      sleep 8
       echo "The panel now runs $system"
     else
       echo "The switch did not take. The panel still runs its previous system." >&2

@@ -8,6 +8,10 @@
 let
   cfg = config.homie;
 
+  # The public half of the key that signs firmware updates. It is made by
+  # scripts/publish-firmware.sh, which keeps the private half beside it.
+  hasUpdateKey = builtins.pathExists ./keys/update-key.pub;
+
   # scripts/build-firmware.sh copies the repo's ui/ folder to ./panel-ui before
   # building. Without it, the panel shows the hardware test page.
   hasPanelUi = builtins.pathExists ./panel-ui;
@@ -32,6 +36,11 @@ let
     }
     cp --no-preserve=mode ${./panel/connect.html} $out/connect.html
     cp --no-preserve=mode ${panelConfig} $out/homie-config.js
+    # Where a firmware update stands, kept up to date by homie-update.
+    ln -s /run/homie/update.json $out/update.json
+    # What the Bluetooth link is doing, kept up to date by homie-bt-link. The
+    # waiting page reads it to know when to show the pairing screen.
+    ln -s /run/homie/bt.json $out/bt.json
   '';
 
   # With a hub to find, start on the waiting page, which hands over to the
@@ -62,7 +71,22 @@ let
       sleep 0.5
     done
 
+    # Everything the panel serves from itself is dated 1970, as all files in
+    # the Nix store are, and a browser keeps a page with a date that old for
+    # years without asking again. So each build of the panel's pages gets a
+    # browser cache of its own, and the caches of earlier builds are removed.
+    # Without this a panel goes on showing the pages it was first flashed with.
+    site=${panelSite}
+    tag="''${site##*/}"
+    tag="''${tag%%-*}"
+    home="''${HOME:-/home/superbird}"
+    cache="$home/.cache/homie-pages-$tag"
+    for old in "$home"/.cache/homie-pages-* "$home/.cache/chromium"; do
+      [ "$old" = "$cache" ] || rm -rf "$old"
+    done
+
     exec ${pkgs.chromium}/bin/chromium \
+      --disk-cache-dir="$cache" \
       --no-gpu \
       --disable-gpu \
       --disable-gpu-compositing \
@@ -98,6 +122,22 @@ let
   '';
 
   btLink = pkgs.writeShellScript "homie-bt-link" (builtins.readFile ./panel/bt-link.sh);
+
+  pairButton = pkgs.writeShellScript "homie-pair-button" (builtins.readFile ./panel/pair-button.sh);
+
+  updater = pkgs.writeShellScript "homie-update" (builtins.readFile ./panel/update.sh);
+
+  # Starts the screen again. The browser comes back on the panel's own
+  # waiting page, which is where pairing and updates are shown.
+  showWaitingPage = "systemctl restart weston-tty1.service";
+
+  # The updater as a command, for the cable push to put its state on screen:
+  # homie-update say installing v1.2.3
+  updaterCommand = pkgs.writeShellScriptBin "homie-update" ''
+    export HOMIE_SHOW_WAITING_PAGE="${showWaitingPage}"
+    export HOMIE_VERSION="${config.superbird.version}"
+    exec ${updater} "$@"
+  '';
 
   # The Car Thing has no clock battery, so it wakes up in the past. Any web
   # server on the home network tells the time in its Date header.
@@ -136,6 +176,18 @@ in
       description = "What this panel calls itself to the hub.";
     };
 
+    updateKeys = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = lib.optional hasUpdateKey (lib.removeSuffix "\n" (builtins.readFile ./keys/update-key.pub));
+      defaultText = "the key in firmware/keys/update-key.pub, if there is one";
+      example = [ "homie-update-20260101:AbCd...=" ];
+      description = ''
+        Public keys whose signature this panel accepts on a firmware update
+        fetched from the hub. With none, the panel never offers an update:
+        it can only be changed over the cable.
+      '';
+    };
+
     timeUrls = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -149,7 +201,7 @@ in
 
   config = {
     superbird.name = "Homie";
-    superbird.version = "v0.0.3";
+    superbird.version = "v0.0.11";
     superbird.description = "Homie panel firmware (proof of concept)";
 
     superbird.bluetooth.name = "Homie Panel";
@@ -221,10 +273,70 @@ in
         procps
         systemd
       ];
+      # When pairing is asked for, start the screen again. The browser comes
+      # back on the panel's own waiting page, which shows the pairing screen.
+      environment.HOMIE_SHOW_WAITING_PAGE = showWaitingPage;
       serviceConfig = {
         ExecStart = "${btLink}";
+        # /run/homie, where the link's state is written for the waiting page.
+        # Kept when the service restarts: the updater writes there too, and a
+        # firmware update restarts this service half-way through.
+        RuntimeDirectory = "homie";
+        RuntimeDirectoryPreserve = true;
         Restart = "always";
         RestartSec = 5;
+      };
+    };
+
+    # Holding the small fifth button asks the link service to pair again.
+    systemd.services.homie-pair-button = lib.mkIf config.superbird.bluetooth.enable {
+      description = "Homie hold-to-pair button";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "homie-bt-link.service" ];
+      path = with pkgs; [
+        bash
+        coreutils
+        evtest
+        systemd
+      ];
+      serviceConfig = {
+        ExecStart = "${pairButton}";
+        Restart = "always";
+        RestartSec = 5;
+      };
+    };
+
+    # ---- Updates ----------------------------------------------------------
+
+    # Builds published to the hub are signed; these are the keys trusted.
+    nix.settings.trusted-public-keys = cfg.updateKeys;
+
+    systemd.services.homie-update = lib.mkIf (cfg.hubUrl != null && cfg.updateKeys != [ ]) {
+      description = "Homie firmware updates";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "homie-bt-link.service" ];
+      path = with pkgs; [
+        bash
+        coreutils
+        curl
+        evtest
+        gawk
+        gnugrep
+        config.nix.package
+        systemd
+      ];
+      environment = {
+        HOMIE_HUB_URL = cfg.hubUrl;
+        HOMIE_VERSION = config.superbird.version;
+        HOMIE_SHOW_WAITING_PAGE = showWaitingPage;
+      };
+      serviceConfig = {
+        ExecStart = "${updater}";
+        RuntimeDirectory = "homie";
+        RuntimeDirectoryPreserve = true;
+        StateDirectory = "homie";
+        Restart = "always";
+        RestartSec = 10;
       };
     };
 
@@ -248,6 +360,7 @@ in
     environment.systemPackages = [
       pkgs.alsa-utils
       pkgs.evtest
+      updaterCommand
     ];
   };
 }

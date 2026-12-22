@@ -14,19 +14,66 @@
   p { margin: 0 0 6px; color: #b7b7c6; }
   #hint { color: #f0b860; min-height: 54px; }
   #demo { color: #5dcaa5; visibility: hidden; }
+
+  /* The pairing screen takes the place of the waiting words. */
+  #pairing { display: none; max-width: 500px; }
+  body.pairing #pairing { display: block; }
+  body.pairing #waiting { display: none; }
+  #pairing h1 { margin-bottom: 12px; }
+  #pairing ol { margin: 0 0 12px; padding: 0; list-style: none; counter-reset: step; }
+  #pairing li { position: relative; margin: 0 0 9px; padding-left: 40px; color: #d8d8e2; counter-increment: step; }
+  #pairing li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 27px; height: 27px;
+    border-radius: 50%; background: #2a2a3a; color: #5dcaa5; font-weight: 600; font-size: 17px;
+    line-height: 27px; text-align: center; }
+  #name { display: inline-block; margin-top: 5px; padding: 4px 14px; border-radius: 8px;
+    background: #23233a; border: 2px solid #5dcaa5; color: #ffffff; font-size: 23px; font-weight: 600;
+    max-width: 430px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: top; }
+  #fine { font-size: 15px; color: #8c8ca0; margin: 0; }
+
+  /* While an update is being fetched or installed the whole screen changes,
+     so nobody mistakes it for an idle panel and pulls the cable. */
+  #guard, #working { display: none; position: absolute; left: 0; right: 0; }
+  #guard { top: 0; padding: 13px 0; background: #f0b860; color: #1b1630; font-size: 27px; font-weight: 700;
+    text-align: center; letter-spacing: 1px; }
+  #working { bottom: 0; height: 16px; background: #3a2f18; overflow: hidden; }
+  #working i { position: absolute; top: 0; bottom: 0; width: 28%; background: #f0b860; animation: working 1.7s linear infinite; }
+  @keyframes working { from { left: -28%; } to { left: 100%; } }
+  body.updating { background: #1c1608; }
+  body.updating #guard, body.updating #working { display: block; }
+  body.updating h1 { color: #f0b860; }
+  body.updating #hint { color: #f2f2f2; }
 </style>
 </head>
 <body>
 <!-- The first page a panel shows when it has a hub to find. A panel on a
      Bluetooth bridge needs a few seconds after switching on before the hub
-     is reachable; this page waits, then hands over to the hub's own page. -->
+     is reachable; this page waits, then hands over to the hub's own page.
+
+     A panel with no bridge paired cannot reach anything, so this page shows
+     how to pair it instead. It shows the same while pairing is open because
+     someone held the pairing button. It learns both from bt.json, which the
+     panel's Bluetooth link service keeps up to date.
+
+     It is also where a firmware update is offered and followed, from
+     update.json, which the panel's update service keeps up to date. -->
+<div id="guard">UPDATING &middot; DO NOT UNPLUG</div>
+<div id="working"><i></i></div>
 <div id="wrap">
   <canvas id="homie" width="0" height="0"></canvas>
-  <div>
-    <h1 id="title">Homie's waking up</h1>
+  <div id="waiting">
+    <h1 id="title">Homie’s waking up</h1>
     <p id="line">Looking for the hub…</p>
     <p id="hint"></p>
     <p id="demo">Press the knob to try Homie without a hub.</p>
+  </div>
+  <div id="pairing">
+    <h1>Pair this panel</h1>
+    <ol>
+      <li>On a phone, switch on Bluetooth tethering.</li>
+      <li>In its Bluetooth settings, choose<br><span id="name">Homie Panel</span></li>
+      <li>Accept the pairing on the phone. There is nothing to press here.</li>
+    </ol>
+    <p id="fine"></p>
   </div>
 </div>
 
@@ -41,11 +88,35 @@
   var label = cfg.label || 'Panel';
   var started = Date.now();
   var gone = false;
+  var link = null;        // the last word from the Bluetooth link service
+  var linkRead = false;   // true once that has been asked for at least once
+  var wasOpen = false;    // pairing was open at the last look
+  var bridgeBefore = '';  // the bridge the panel had when pairing opened
+  var pairedWith = '';    // set for a moment after a new bridge pairs
+  var stayUntil = 0;      // do not leave for the hub before this time
+  var update = null;      // the last word from the update service
+  var stillLooking = '';  // the hint for a hub that is slow to answer
 
+  function el(id) { return document.getElementById(id); }
+
+  // Homie acts out what the panel is doing: he stands about while it looks
+  // for the hub, cups an ear while pairing is open, thinks while a device is
+  // part-way through pairing, and cheers when one has paired.
+  var homie = null, posed = '';
   try {
     var H = window.Homie;
-    H.sprites.create(document.getElementById('homie'), { character: H.characters.defaultId, scale: 6 }).play('idle');
+    homie = H.sprites.create(el('homie'), { character: H.characters.defaultId, scale: 6 });
   } catch (e) { /* the words are enough */ }
+
+  function pose(name, once) {
+    if (!homie || posed === name) return;
+    posed = name;
+    try {
+      if (once) homie.play(name, { once: true, onDone: function () { posed = ''; pose('idle'); } });
+      else homie.play(name);
+    } catch (e) { /* an animation is never worth a broken page */ }
+  }
+  pose('idle');
 
   function panelAddress() {
     return hub + '/panel.html?label=' + encodeURIComponent(label);
@@ -59,29 +130,166 @@
 
   if (!hub) { tryDemo(); return; }
 
+  // ---- What the Bluetooth link is doing ---------------------------------
+
+  // Puts the right words on screen for the link's state. With no word from
+  // the link service (a panel built without Bluetooth, or one still starting
+  // up) the page says what it always did.
+  // A firmware update is on offer or under way. It has the screen to itself.
+  var UPDATE_WORDS = {
+    available: function (u) {
+      return ['Update ready', 'Homie ' + u.version + ' is ready for this panel, which has ' + (u.from || 'an older one') + '.',
+        'Press the knob to update. Back leaves it for later.', 'greet'];
+    },
+    downloading: function (u) {
+      return ['Updating\u2026', 'Fetching Homie ' + u.version + '.', 'Keep this panel plugged in. This can take a few minutes.', 'think'];
+    },
+    installing: function (u) {
+      return ['Updating\u2026', 'Switching to Homie ' + u.version + '.', 'Keep this panel plugged in. The screen may go dark for a moment.', 'think'];
+    },
+    done: function (u) { return ['Updated!', 'This panel now has Homie ' + u.version + '.', '', 'cheer']; },
+    failed: function (u) {
+      return ['The update did not work', u.note || 'Nothing was changed.', 'This panel still has ' + (u.from || 'the version it had') + '.', 'oops'];
+    }
+  };
+  function updating() { return !!update && !!UPDATE_WORDS[update.state]; }
+
+  function showUpdate() {
+    var words = UPDATE_WORDS[update.state](update);
+    document.body.classList.remove('pairing');
+    // Fetching and switching are the stretch a pulled cable would spoil.
+    document.body.classList.toggle('updating', update.state === 'downloading' || update.state === 'installing');
+    el('title').textContent = words[0];
+    el('line').textContent = words[1];
+    el('hint').textContent = words[2];
+    pose(words[3]);
+  }
+
+  // Pairing is open: either nothing is paired, or someone asked for it.
+  function pairingOpen() {
+    return !!link && (link.state === 'setup' || link.state === 'pairing');
+  }
+
+  function show() {
+    if (updating()) { showUpdate(); return; }
+    document.body.classList.remove('updating');
+    var state = link && link.state;
+    var open = pairingOpen();
+    var busy = open && !!link.with;   // a device is part-way through pairing
+
+    // Pairing has just closed with a bridge the panel did not have before.
+    if (wasOpen && !open && link && link.bridge && link.bridge !== bridgeBefore) {
+      pairedWith = link.bridge;
+      stayUntil = Date.now() + 3500;
+      setTimeout(function () { pairedWith = ''; show(); }, 3500);
+      pose('cheer', true);
+    }
+    if (open && !wasOpen) bridgeBefore = state === 'pairing' ? (link.bridge || '') : '';
+    if (link) wasOpen = open;
+
+    document.body.classList.toggle('pairing', open && !busy);
+    el('title').textContent = busy ? 'Pairing\u2026' : pairedWith ? 'Paired!' : 'Homie\u2019s waking up';
+    if (busy) {
+      pose('think');
+      el('line').textContent = 'Pairing with ' + link.with + '.';
+      el('hint').textContent = 'Accept it on that device if it asks.';
+      return;
+    }
+    if (open) {
+      pose('listen');
+      var address = link.address ? 'Bluetooth address ' + link.address + '. ' : '';
+      el('name').textContent = link.name || 'Homie Panel';
+      if (state === 'setup') {
+        el('fine').textContent = address + 'The first device to pair becomes this panel\u2019s bridge.';
+      } else {
+        var minutes = Math.max(1, Math.round((link.window || 180) / 60));
+        el('fine').textContent = address + 'Still paired with ' + (link.bridge || 'its bridge') +
+          '. This closes by itself after ' + minutes + (minutes === 1 ? ' minute' : ' minutes') +
+          ', or hold the small button again.';
+      }
+      return;
+    }
+    if (!pairedWith) pose('idle');
+    var bridge = (link && link.bridge) || 'its bridge';
+    if (pairedWith) {
+      el('line').textContent = 'Paired with ' + pairedWith + '.';
+      el('hint').textContent = '';
+    } else if (state === 'searching' && link.sharing === false) {
+      el('line').textContent = 'Paired with ' + bridge + ', but it is not sharing its network.';
+      el('hint').textContent = 'On a phone, switch on Bluetooth tethering.';
+    } else if (state === 'searching') {
+      el('line').textContent = 'Connecting to ' + bridge + '\u2026';
+      el('hint').textContent = stillLooking;
+    } else {
+      el('line').textContent = 'Looking for the hub\u2026';
+      el('hint').textContent = stillLooking;
+    }
+  }
+
+  function watchLink() {
+    if (gone) return;
+    var stop = new AbortController();
+    var timer = setTimeout(function () { stop.abort(); }, 3000);
+    fetch('bt.json', { cache: 'no-store', signal: stop.signal }).then(function (res) {
+      return res.ok ? res.json() : null;
+    }).catch(function () { return null; }).then(function (word) {
+      clearTimeout(timer);
+      if (gone) return;
+      link = word && typeof word === 'object' ? word : null;
+      return fetch('update.json', { cache: 'no-store' }).then(function (res) {
+        return res.ok ? res.json() : null;
+      }).catch(function () { return null; });
+    }).then(function (word) {
+      if (gone) return;
+      update = word && typeof word === 'object' ? word : null;
+      show();
+      // The hub is only looked for once the link's state is known, so a
+      // panel that is pairing does not leave for the hub before it can say so.
+      if (!linkRead) { linkRead = true; look(); }
+      setTimeout(watchLink, 2000);
+    });
+  }
+  watchLink();
+
+  // ---- Looking for the hub ----------------------------------------------
+
   function look() {
     if (gone) return;
+    // While pairing is open the screen stays put, even with the hub in reach
+    // through a bridge the panel already has. So does the moment after it.
+    if (pairingOpen() || updating() || Date.now() < stayUntil) { setTimeout(look, 1000); return; }
     // The hub is on another address, so its answer cannot be read from here.
     // A request that completes at all means it is reachable, which is enough.
-    fetch(hub + '/homie/health', { mode: 'no-cors', cache: 'no-store' }).then(function () {
+    // Give up on a request that gets no answer. A bridge that has just come
+    // up can swallow the first one, and a browser waits minutes by itself.
+    var stop = new AbortController();
+    var timer = setTimeout(function () { stop.abort(); }, 4000);
+    fetch(hub + '/homie/health', { mode: 'no-cors', cache: 'no-store', signal: stop.signal }).then(function () {
+      clearTimeout(timer);
       if (gone) return;
+      // Pairing opened while this was in flight: stay, and look again later.
+      if (pairingOpen() || updating() || Date.now() < stayUntil) { setTimeout(look, 1000); return; }
       gone = true;
-      document.getElementById('line').textContent = 'Found it.';
+      document.body.classList.remove('pairing');
+      el('line').textContent = 'Found it.';
+      el('hint').textContent = '';
       location.replace(panelAddress());
     }).catch(function () {
+      clearTimeout(timer);
       var waited = (Date.now() - started) / 1000;
       if (waited > 20) {
-        document.getElementById('hint').textContent =
-          "Still looking. Is this panel's Bluetooth bridge switched on and nearby?";
+        stillLooking = "Still looking. Is this panel's Bluetooth bridge switched on and nearby?";
+        show();
       }
-      if (waited > 45) document.getElementById('demo').style.visibility = 'visible';
+      if (waited > 45) el('demo').style.visibility = 'visible';
       setTimeout(look, waited > 60 ? 5000 : 2000);
     });
   }
-  look();
-
   window.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' && document.getElementById('demo').style.visibility === 'visible') tryDemo();
+    // The offer is not on the pairing screen, so the knob does nothing there.
+    // During an update the knob belongs to the update service.
+    if (document.body.classList.contains('pairing') || updating()) return;
+    if (e.key === 'Enter' && el('demo').style.visibility === 'visible') tryDemo();
   });
 })();
 </script>

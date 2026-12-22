@@ -1,0 +1,23 @@
+# A Bluetooth network access point for Homie panels, on any always-on Linux
+# box with a Bluetooth adapter and a network bridge to the home network.
+#
+# Needs bluez and bluez-tools. Change BRIDGE below to the name of the box's
+# bridge interface (br0 on most setups, vmbr0 on Proxmox), copy this file to
+# /etc/systemd/system/, then: systemctl enable --now homie-bt-nap
+#
+# Panels that connect get their address from the home router, like any other
+# device. See the README for how to pair a panel with the box.
+[Unit]
+Description=Homie: Bluetooth network access point for panels
+After=bluetooth.service network-online.target
+Requires=bluetooth.service
+
+[Service]
+Environment=BRIDGE=br0
+ExecStartPre=/usr/bin/bluetoothctl power on
+ExecStart=/usr/bin/bt-network -s nap ${BRIDGE}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

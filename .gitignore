@@ -33,6 +33,9 @@ recordings/
 firmware/local.nix
 firmware/panel-ui/
 
+# The key that signs firmware updates, and the token for uploading them.
+firmware/keys/
+
 # Hub data (accounts, tokens, caches).
 hub/data/
 hub/.env
