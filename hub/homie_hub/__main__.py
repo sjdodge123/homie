@@ -7,6 +7,9 @@ Settings come from the environment:
   HOMIE_PORT    Port the hub listens on. Default 8380
   HOMIE_UI_DIR  Folder holding the pages to serve. Default ./ui, then ../ui
   HOMIE_HIDE    Speakers not to offer, by name or id, separated by commas
+  HOMIE_STATE_DIR       Folder to keep what the hub remembers in: the names
+                        given to panels. Left unset, they last only until
+                        the hub stops.
   HOMIE_FIRMWARE_DIR    Folder to keep published panel firmware in. Left
                         unset, the hub offers panels no updates.
   HOMIE_FIRMWARE_TOKEN  What a publisher must present to upload firmware.
@@ -41,6 +44,7 @@ from aiohttp import web
 
 from .cast import BoardCaster
 from .firmware import FirmwareShelf
+from .panels import PanelBook
 from .server import Hub, SpeechToText
 
 
@@ -86,12 +90,18 @@ def main() -> None:
         )
     firmware_dir = os.environ.get("HOMIE_FIRMWARE_DIR", "").strip()
     firmware = FirmwareShelf(Path(firmware_dir) if firmware_dir else None, os.environ.get("HOMIE_FIRMWARE_TOKEN", ""))
+    state_dir = os.environ.get("HOMIE_STATE_DIR", "").strip()
+    if not state_dir:
+        logging.getLogger("homie.hub").warning(
+            "HOMIE_STATE_DIR is not set: the names given to panels will be forgotten when the hub stops"
+        )
+    panels = PanelBook(Path(state_dir) if state_dir else None)
     port = int(os.environ.get("HOMIE_PORT", "8380"))
     caster = None if os.environ.get("HOMIE_CAST", "").strip().lower() == "off" else BoardCaster()
     cast_url = os.environ.get("HOMIE_CAST_URL", "").strip()
     if not cast_url and own_address():
         cast_url = f"http://{own_address()}:{port}"
-    hub = Hub(os.environ.get("MA_URL", "http://127.0.0.1:8095"), token, ui_path, hidden, stt, firmware, caster, cast_url)
+    hub = Hub(os.environ.get("MA_URL", "http://127.0.0.1:8095"), token, ui_path, hidden, stt, firmware, caster, cast_url, panels)
     web.run_app(hub.app(), port=port, print=None)
 
 

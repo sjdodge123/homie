@@ -27,6 +27,7 @@ from . import __version__, elsewhere, model
 from .cast import BoardCaster, CastError
 from .firmware import FirmwareShelf
 from .ma import MusicAssistant, MusicAssistantError
+from .panels import PanelBook, PanelError, valid_id as valid_panel_id
 
 log = logging.getLogger("homie.hub")
 
@@ -99,6 +100,8 @@ class Screen:
     label: str = ""
     name: str | None = None
     zone: str | None = None
+    # Which panel this is, when it is one the hub keeps a name for.
+    panel: str | None = None
     last_sent: str = field(default="", repr=False)
 
 
@@ -108,9 +111,13 @@ class Hub:
         firmware: FirmwareShelf | None = None,
         caster: BoardCaster | None = None,
         cast_url: str = "",
+        panels: PanelBook | None = None,
     ):
         self.ma = MusicAssistant(ma_url, ma_token, self._on_ma_event, self._on_ma_connected)
         self.firmware = firmware or FirmwareShelf(None)
+        # The panels the hub has met and their names. Given no folder to
+        # keep them in, it remembers them until it stops.
+        self.panels = panels if panels is not None else PanelBook(None)
         # Shows the board on Chromecast screens. None: this hub does not cast.
         self.caster = caster
         # The hub's address as a Chromecast can open it: a number, not a name
@@ -161,6 +168,10 @@ class Hub:
 
     def listeners(self, zone_id: str) -> int:
         return sum(1 for s in self.screens if s.zone == zone_id)
+
+    def panels_here(self) -> dict[str, str | None]:
+        """The named panels connected now, each with the speaker it is on."""
+        return {s.panel: s.zone for s in self.screens if s.panel}
 
     # ---- Music Assistant side --------------------------------------------
 
@@ -489,12 +500,21 @@ class Hub:
                 }
         state: dict[str, Any] = {
             "connected": self.ma.connected,
-            "me": {"id": screen.id, "name": screen.name, "label": screen.label},
+            "me": {
+                "id": screen.id,
+                "name": screen.name,
+                # A panel the hub keeps a name for goes by that name, not by
+                # what its firmware calls it.
+                "label": self.panels.name(screen.panel) or screen.label,
+                "panel": screen.panel,
+            },
             "zone": None,
             "zones": zones,
             "elsewhere": None,
             # Screens the board can be shown on; empty when the hub does not cast.
             "displays": self.caster.displays() if self.caster else [],
+            # Every panel the hub has met, connected now or not.
+            "panels": self.panels.listing(self.panels_here()),
             "picks": self.picks,
             "voice": {"phase": "off", "text": "", "results": [], "owner": None, "by": None},
             "starting": self.starting.get(screen.zone) if screen.zone else None,
@@ -650,6 +670,30 @@ class Hub:
     async def cmd_setName(self, screen: Screen, name: str | None = None, **_: Any) -> None:
         screen.name = (name or "").strip()[:40] or None
         self.schedule_broadcast()
+
+    # ---- panels and their names --------------------------------------------
+
+    async def cmd_renamePanel(self, screen: Screen, panel: Any = None, name: Any = None, **_: Any) -> dict:
+        """Give a panel a name; an empty one puts back a name of the hub's own."""
+        try:
+            entry = self.panels.rename(str(panel or ""), name)
+        except PanelError as err:
+            raise CommandError(str(err)) from err
+        self.schedule_broadcast()
+        return {"id": str(panel), "name": entry["name"], "named": entry["named"]}
+
+    async def cmd_forgetPanel(self, screen: Screen, panel: Any = None, **_: Any) -> dict:
+        """Drop a panel that has gone for good, and its name with it."""
+        panel = str(panel or "")
+        if panel in self.panels_here():
+            # It would only be met again at once, under a new made-up name.
+            raise CommandError("That panel is connected now. It can be forgotten once it is unplugged.")
+        try:
+            self.panels.forget(panel)
+        except PanelError as err:
+            raise CommandError(str(err)) from err
+        self.schedule_broadcast()
+        return {"forgotten": True}
 
     async def cmd_play(self, screen: Screen, **_: Any) -> None:
         zone = self._zone(screen)
@@ -1006,6 +1050,8 @@ class Hub:
                         await self._run(screen, data)
         finally:
             self.screens.discard(screen)
+            if screen.panel and screen.panel not in self.panels_here():
+                self.panels.left(screen.panel)
             if screen.zone and (self.voice.get(screen.zone) or {}).get("owner") == screen.id:
                 # Never leave the music lowered because a screen went away.
                 await self._voice_end(screen.zone)
@@ -1017,9 +1063,17 @@ class Hub:
         screen.kind = data.get("kind") if data.get("kind") in ("panel", "phone", "board") else "panel"
         screen.label = str(data.get("label") or "")[:60]
         screen.name = (str(data.get("name") or "").strip()[:40]) or None
+        # A panel that says which panel it is gets a name the hub keeps.
+        # One that does not (older firmware, or a page in a browser) is a
+        # screen like any other and goes by its own label.
+        given = valid_panel_id(data.get("panel")) if screen.kind == "panel" else None
+        screen.panel = given if given and self.panels.meet(given) else None
         self.screens.add(screen)
         await screen.ws.send_json({"t": "welcome", "id": screen.id, "serverTime": now_ms()})
-        log.info("screen %s joined: %s %r", screen.id, screen.kind, screen.label)
+        log.info(
+            "screen %s joined: %s %r%s", screen.id, screen.kind, self.panels.name(screen.panel) or screen.label,
+            f" (panel {screen.panel})" if screen.panel else "",
+        )
         zone = data.get("zone")
         if zone and zone in self.players and model.is_offered(self.players[zone], self.hidden):
             screen.zone = zone
@@ -1084,6 +1138,7 @@ class Hub:
 
         async def stop(_app: web.Application) -> None:
             self._ma_task.cancel()
+            self.panels.close()
             if self.caster is not None:
                 await self.caster.close()
             if self._http is not None:

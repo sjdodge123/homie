@@ -301,7 +301,7 @@ class ScreenClient:
             self.replies[msg["id"]] = msg
         return msg
 
-    async def cmd(self, name: str, **args) -> dict:
+    async def cmd(self, name: str, /, **args) -> dict:
         self._next += 1
         mid = self._next
         await self.ws.send_json({"t": "cmd", "id": mid, "name": name, "args": args})
