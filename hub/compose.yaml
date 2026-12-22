@@ -49,8 +49,12 @@ services:
       # folder, and the same token in firmware/keys/upload-token on the
       # machine that builds.
       - HOMIE_FIRMWARE_DIR=/firmware
+      # Where the hub keeps what it remembers: the names given to panels.
+      # Without it they are forgotten each time the hub restarts.
+      - HOMIE_STATE_DIR=/state
     volumes:
       - ${HOMIE_DATA_DIR:-./data}/firmware:/firmware
+      - ${HOMIE_DATA_DIR:-./data}/hub:/state
 
   # Optional: only needed for the YouTube Music source. Google requires a
   # "proof of origin" token before anything plays, and this generates them.
