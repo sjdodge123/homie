@@ -17,7 +17,11 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestClient, TestServer
 
-from homie_hub import model
+from unittest import mock
+
+from homie_hub import model, server
+from homie_hub.cast import CastError
+from homie_hub.firmware import FirmwareShelf
 from homie_hub.server import Hub, SpeechToText, search_phrase
 
 TOKEN = "test-token"
@@ -94,6 +98,47 @@ def make_house() -> dict:
     }
 
 
+class FakeCaster:
+    """Stands in for the part of the hub that talks to Chromecast screens."""
+
+    def __init__(self) -> None:
+        self.available = False
+        self.shown: dict[str, dict] = {}
+        self.calls: list[tuple] = []
+        self.busy: set[str] = set()
+
+    async def start(self) -> bool:
+        self.available = True
+        return True
+
+    async def close(self) -> None:
+        self.available = False
+
+    def displays(self) -> list[dict]:
+        return [
+            {"id": "tv", "name": "Den TV", "model": "Chromecast", "kind": "screen", "showing": self.shown.get("tv")},
+            {"id": "hub", "name": "Hall display", "model": "Nest Hub", "kind": "screen", "showing": self.shown.get("hub")},
+        ]
+
+    async def show(self, display_id: str, base_url: str, zone: str | None = None, *, takeover: bool = False) -> dict:
+        self.calls.append(("show", display_id, base_url, zone, takeover))
+        if display_id in self.busy:
+            raise CastError("Den TV is busy with Netflix.")
+        self.shown[display_id] = {"zone": zone, "url": f"{base_url}/board.html"}
+        return {"id": display_id, "name": "Den TV", "url": f"{base_url}/board.html", "zone": zone}
+
+    async def stop_showing(self, display_id: str) -> bool:
+        self.calls.append(("stop", display_id))
+        return self.shown.pop(display_id, None) is not None
+
+    async def tend(self) -> dict[str, str]:
+        return {}
+
+
+class Refused(Exception):
+    """The pretend Music Assistant says no to a command."""
+
+
 class FakeMusicAssistant:
     """Enough of Music Assistant's WebSocket API to exercise the hub."""
 
@@ -102,6 +147,11 @@ class FakeMusicAssistant:
         self.calls: list[tuple[str, dict]] = []
         self.image_requests: list[dict] = []
         self.sockets: list[web.WebSocketResponse] = []
+        # Ways for adding a song to go: slowly, not at all, or without the
+        # song ever showing in the queue.
+        self.add_delay = 0.0
+        self.add_refused = False
+        self.add_unseen = False
 
     def app(self) -> web.Application:
         app = web.Application()
@@ -143,7 +193,12 @@ class FakeMusicAssistant:
                 await ws.send_json({"message_id": mid, "error_code": 20, "details": "Authentication required"})
                 continue
             self.calls.append((command, args))
-            await ws.send_json({"message_id": mid, "result": await self.answer(command, args)})
+            try:
+                result = await self.answer(command, args)
+            except Refused as err:
+                await ws.send_json({"message_id": mid, "error_code": 999, "details": str(err)})
+                continue
+            await ws.send_json({"message_id": mid, "result": result})
         self.sockets.remove(ws)
         return ws
 
@@ -181,6 +236,12 @@ class FakeMusicAssistant:
             house["players"][0]["current_media"] = None
             asyncio.get_running_loop().create_task(self.push("queue_updated", "bar", queue))
         if command == "player_queues/play_media":
+            if self.add_delay:
+                await asyncio.sleep(self.add_delay)
+            if self.add_refused:
+                raise Refused("no such song")
+            if self.add_unseen:
+                return None
             new = queue_item("q9", "Stairwell Disco", "Velvet Hallway", provider="ytmusic--x")
             new["media_item"]["uri"] = args["media"]
             house["items"][args["queue_id"]].append(new)
@@ -277,7 +338,11 @@ class HubTest(unittest.IsolatedAsyncioTestCase):
         self.stt_server = TestServer(self.speech.app())
         await self.stt_server.start_server()
         self._stt = SpeechToText(url=str(self.stt_server.make_url("")).rstrip("/"), model="test-model", language="en")
-        self.hub = Hub(str(self.ma_server.make_url("")).rstrip("/"), TOKEN, ui, {"den display"}, self.stt())
+        self.caster = FakeCaster()
+        self.hub = Hub(
+            str(self.ma_server.make_url("")).rstrip("/"), TOKEN, ui, {"den display"}, self.stt(),
+            caster=self.caster, cast_url="http://192.0.2.10:8380",
+        )
         self.client = TestClient(TestServer(self.hub.app()))
         await self.client.start_server()
         for _ in range(100):
@@ -382,6 +447,78 @@ class HubTest(unittest.IsolatedAsyncioTestCase):
         # The hub only fetches addresses it handed out itself.
         self.assertEqual((await self.client.get("/homie/art/not-a-key")).status, 404)
 
+    async def test_the_plain_address_suits_the_device(self) -> None:
+        async def lands(agent: str) -> str:
+            reply = await self.client.get("/", headers={"User-Agent": agent}, allow_redirects=False)
+            self.assertEqual(reply.status, 302)
+            return reply.headers["Location"]
+
+        self.assertEqual(await lands("Mozilla/5.0 (Linux; Android 15; Pixel 9) Chrome/131.0 Mobile Safari/537.36"), "/phone.html")
+        self.assertEqual(await lands("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 Safari/604.1"), "/phone.html")
+        self.assertEqual(await lands("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0 Safari/537.36"),
+                         "/panel.html?pointer=1&fit=1")
+        self.assertEqual(await lands(""), "/panel.html?pointer=1&fit=1")
+
+    async def test_music_started_elsewhere_is_shown(self) -> None:
+        screen = await self.screen(zone="bar")
+        self.assertIsNone(screen.state["elsewhere"])
+        self.assertNotIn("elsewhere", next(z for z in screen.state["zones"] if z["id"] == "bar"))
+        # Somebody casts from another app to the kitchen speaker.
+        kitchen = self.fake.house["players"][0]
+        kitchen.update(
+            state="playing", active_source="spotify",
+            source_list=[{"id": "spotify", "name": "Spotify", "can_play_pause": True, "can_next_previous": True}],
+            current_media={"title": "Borrowed Tune", "artist": "Someone Else", "image_url": "http://cdn.example/x.jpg",
+                           "elapsed_time": 12, "elapsed_time_last_updated": time.time()},
+        )
+        await self.fake.push("player_updated", "bar", kitchen)
+        state = await screen.until(lambda s: s["elsewhere"])
+        self.assertEqual(state["elsewhere"]["app"], "Spotify")
+        self.assertEqual(state["elsewhere"]["playback"], "playing")
+        self.assertEqual(state["elsewhere"]["track"]["title"], "Borrowed Tune")
+        self.assertEqual(state["elsewhere"]["can"], {"pause": True, "skip": True})
+        # The picture comes through the hub, like every other.
+        self.assertTrue(state["elsewhere"]["track"]["image"].startswith("/homie/art/"))
+        in_list = next(z for z in state["zones"] if z["id"] == "bar")["elsewhere"]
+        self.assertEqual(in_list, {"app": "Spotify", "playback": "playing", "title": "Borrowed Tune"})
+        # A screen on another speaker sees it in the list, not as its own.
+        other = await self.screen(zone="house")
+        self.assertIsNone(other.state["elsewhere"])
+        self.assertEqual(next(z for z in other.state["zones"] if z["id"] == "bar")["elsewhere"]["app"], "Spotify")
+        # The app lets go: back to Homie's own.
+        kitchen.update(state="idle", active_source="bar", current_media=None)
+        await self.fake.push("player_updated", "bar", kitchen)
+        state = await screen.until(lambda s: s["elsewhere"] is None)
+        self.assertNotIn("elsewhere", next(z for z in state["zones"] if z["id"] == "bar"))
+
+    async def test_the_board_goes_on_a_screen_and_comes_off(self) -> None:
+        screen = await self.screen(zone="bar")
+        self.assertEqual([d["name"] for d in screen.state["displays"]], ["Den TV", "Hall display"])
+        self.assertIsNone(screen.state["displays"][0]["showing"])
+        reply = await screen.cmd("showBoard", display="tv")
+        self.assertEqual(reply["result"], {"name": "Den TV", "zone": "bar"})
+        # Follows the asker's speaker, at the address a Chromecast can open, and never takes a screen over.
+        self.assertEqual(self.caster.calls[-1], ("show", "tv", "http://192.0.2.10:8380", "bar", False))
+        state = await screen.until(lambda s: s["displays"][0]["showing"])
+        self.assertEqual(state["displays"][0]["showing"]["zone"], "bar")
+        # Another speaker can be named, but not one that does not exist.
+        self.assertTrue((await screen.cmd("showBoard", display="hub", zone="house"))["ok"])
+        self.assertEqual(self.caster.calls[-1][3], "house")
+        self.assertEqual((await screen.cmd("showBoard", display="hub", zone="nowhere"))["error"], "That speaker is not available.")
+        # A busy screen is refused with the reason, and left alone.
+        self.caster.busy.add("tv")
+        self.assertEqual((await screen.cmd("showBoard", display="tv"))["error"], "Den TV is busy with Netflix.")
+        self.caster.busy.clear()
+        self.assertEqual((await screen.cmd("stopBoard", display="tv"))["result"], {"stopped": True})
+        state = await screen.until(lambda s: s["displays"][0]["showing"] is None)
+        self.assertEqual((await screen.cmd("stopBoard", display="tv"))["result"], {"stopped": False})
+
+    async def test_a_hub_that_does_not_cast_says_so(self) -> None:
+        self.hub.caster = None
+        screen = await self.screen(zone="bar")
+        self.assertEqual(screen.state["displays"], [])
+        self.assertEqual((await screen.cmd("showBoard", display="tv"))["error"], "Casting is not set up on this hub.")
+
     async def test_guest_search_and_add(self) -> None:
         phone = await self.screen(kind="phone", label="Priya's phone", name="Priya", zone="bar")
         found = await phone.cmd("search", text="disco")
@@ -396,6 +533,150 @@ class HubTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["event"]["data"]["by"], "Priya")
         call = next(args for name, args in self.fake.calls if name == "player_queues/play_media")
         self.assertEqual(call, {"queue_id": "bar", "media": "ytmusic--x://track/abc", "option": "add"})
+        # The event points at the new row, so a screen can show which it is.
+        self.assertEqual(state["event"]["data"]["qid"], state["queue"][-1]["qid"])
+        self.assertEqual(state["event"]["data"]["title"], "Stairwell Disco")
+
+    async def test_a_panel_with_no_name_is_shown_its_new_row(self) -> None:
+        panel = await self.screen(zone="bar")
+        found = await panel.cmd("search", text="disco")
+        self.assertTrue((await panel.cmd("enqueue", track=found["result"][0]))["ok"])
+        state = await panel.until(lambda s: (s["event"] or {}).get("type") == "added")
+        self.assertEqual(state["event"]["data"]["qid"], state["queue"][-1]["qid"])
+        self.assertIsNone(state["event"]["data"]["by"])
+        self.assertIsNone(state["queue"][-1]["addedBy"])
+
+    async def test_a_second_press_does_not_add_the_song_twice(self) -> None:
+        panel = await self.screen(zone="bar")
+        found = await panel.cmd("search", text="disco")
+        self.fake.add_delay = 0.4
+        # The first press, sent without waiting for its answer.
+        panel._next += 1
+        first = panel._next
+        await panel.ws.send_json({"t": "cmd", "id": first, "name": "enqueue", "args": {"track": found["result"][0]}})
+        await asyncio.sleep(0.1)
+        again = await panel.cmd("enqueue", track=found["result"][0])
+        self.assertFalse(again["ok"])
+        self.assertEqual(again["error"], "That one is already on its way.")
+        while first not in panel.replies:
+            await panel.read()
+        self.assertTrue(panel.replies[first]["ok"])
+        adds = [args for name, args in self.fake.calls if name == "player_queues/play_media"]
+        self.assertEqual(len(adds), 1)
+        # Once it has been answered, the same song may be added again.
+        self.fake.add_delay = 0
+        self.assertTrue((await panel.cmd("enqueue", track=found["result"][0]))["ok"])
+
+    async def test_a_refused_add_says_so_and_adds_nothing(self) -> None:
+        panel = await self.screen(zone="bar")
+        found = await panel.cmd("search", text="disco")
+        before = len(panel.state["queue"])
+        self.fake.add_refused = True
+        reply = await panel.cmd("enqueue", track=found["result"][0])
+        self.assertFalse(reply["ok"])
+        self.assertTrue(reply["error"])
+        await asyncio.sleep(0.3)
+        self.assertEqual(len(panel.state["queue"]), before)
+        self.assertNotEqual((panel.state["event"] or {}).get("type"), "added")
+        # A refusal does not leave the song marked as on its way.
+        self.fake.add_refused = False
+        self.assertTrue((await panel.cmd("enqueue", track=found["result"][0]))["ok"])
+
+    async def test_an_add_whose_row_never_shows_is_still_said(self) -> None:
+        panel = await self.screen(zone="bar")
+        found = await panel.cmd("search", text="disco")
+        self.fake.add_unseen = True
+        with mock.patch.object(server, "ADDED_WAIT_SECONDS", 0.2):
+            self.assertTrue((await panel.cmd("enqueue", track=found["result"][0]))["ok"])
+            state = await panel.until(lambda s: (s["event"] or {}).get("type") == "added")
+        self.assertIsNone(state["event"]["data"]["qid"])
+        self.assertEqual(state["event"]["data"]["title"], "Stairwell Disco")
+
+    async def test_starting_shows_until_the_music_begins(self) -> None:
+        screen = await self.screen(zone="house")
+        await screen.until(lambda s: s["picks"])
+        self.assertIsNone(screen.state["starting"])
+        self.assertTrue((await screen.cmd("playPick", id="library://playlist/17"))["ok"])
+        state = await screen.until(lambda s: s["starting"])
+        self.assertEqual(state["starting"]["title"], "Party Starter")
+        self.assertLess(abs(state["starting"]["at"] - time.time() * 1000), 5000)
+        # The speaker wakes and the stream begins: the mark goes away.
+        queue = self.fake.house["queues"][1]
+        queue.update(state="playing", items=1, current_index=0, current_item=queue_item("p0", "Opening Song", "A Band"))
+        await self.fake.push("queue_updated", "house", queue)
+        state = await screen.until(lambda s: s["starting"] is None and s["playback"] == "playing")
+        self.assertEqual(state["track"]["title"], "Opening Song")
+
+    def moved_on(self, index: int, elapsed: float = 0) -> dict:
+        """The kitchen speaker's queue, now on another of its songs."""
+        queue = self.fake.house["queues"][0]
+        queue.update(
+            current_index=index, current_item=self.fake.house["items"]["bar"][index],
+            elapsed_time=elapsed, elapsed_time_last_updated=time.time(),
+        )
+        return queue
+
+    async def test_a_song_dropped_unheard_is_announced(self) -> None:
+        screen = await self.screen(zone="bar")
+        await screen.until(lambda s: len(s["queue"]) == 3)
+        # The next song comes up, and is passed over before any of it plays.
+        await self.fake.push("queue_updated", "bar", self.moved_on(1))
+        await screen.until(lambda s: s["track"]["title"] == "Left Sock Boogie")
+        await self.fake.push("queue_updated", "bar", self.moved_on(2))
+        state = await screen.until(lambda s: s["event"] and s["event"]["type"] == "unplayable")
+        self.assertEqual(state["event"]["data"], {"title": "Left Sock Boogie"})
+        self.assertEqual(state["track"]["title"], "Tin Roof Lullaby")
+        # One that played for a while and then ended is not news.
+        seq = state["event"]["seq"]
+        await self.fake.push("queue_time_updated", "bar", 2.0)
+        await self.fake.push("queue_updated", "bar", self.moved_on(3))
+        state = await screen.until(lambda s: s["track"]["title"] == "Kettle On")
+        await asyncio.sleep(0.2)
+        self.assertEqual(screen.state["event"]["seq"], seq)
+
+    async def test_a_skip_from_a_screen_is_not_unplayable(self) -> None:
+        screen = await self.screen(zone="bar")
+        await screen.until(lambda s: len(s["queue"]) == 3)
+        await self.fake.push("queue_updated", "bar", self.moved_on(1))
+        await screen.until(lambda s: s["track"]["title"] == "Left Sock Boogie")
+        self.assertTrue((await screen.cmd("next"))["ok"])
+        state = await screen.until(lambda s: s["track"]["title"] == "Tin Roof Lullaby" and s["event"]["type"] == "skip")
+        self.assertEqual(self.hub._unplayable_said, {})
+
+    async def test_asking_for_a_song_that_will_not_play(self) -> None:
+        screen = await self.screen(zone="bar")
+        await screen.until(lambda s: len(s["queue"]) == 3)
+        self.assertTrue((await screen.cmd("playQueueItem", index=1))["ok"])
+        state = await screen.until(lambda s: s["starting"])
+        self.assertEqual(state["starting"]["title"], "Tin Roof Lullaby")
+        # The song already on carries on for a moment: still starting.
+        await self.fake.push("queue_updated", "bar", self.moved_on(0, 14.0))
+        await asyncio.sleep(0.2)
+        self.assertIsNotNone(screen.state["starting"])
+        # Then a different song comes on: the one asked for was passed over.
+        await self.fake.push("queue_updated", "bar", self.moved_on(3))
+        state = await screen.until(lambda s: s["starting"] is None and s["event"]["type"] == "unplayable")
+        self.assertEqual(state["event"]["data"], {"title": "Tin Roof Lullaby"})
+        self.assertEqual(state["track"]["title"], "Kettle On")
+
+    async def test_asking_for_a_song_that_plays(self) -> None:
+        screen = await self.screen(zone="bar")
+        await screen.until(lambda s: len(s["queue"]) == 3)
+        self.assertTrue((await screen.cmd("playQueueItem", index=1))["ok"])
+        await screen.until(lambda s: s["starting"])
+        await self.fake.push("queue_updated", "bar", self.moved_on(2))
+        state = await screen.until(lambda s: s["starting"] is None and s["track"]["title"] == "Tin Roof Lullaby")
+        self.assertEqual(state["event"]["type"], "skip")
+        self.assertEqual(self.hub._unplayable_said, {})
+
+    async def test_a_song_marked_unavailable_leaves_the_queue(self) -> None:
+        screen = await self.screen(zone="bar")
+        await screen.until(lambda s: len(s["queue"]) == 3)
+        self.fake.house["items"]["bar"][2]["available"] = False
+        await self.fake.push("queue_items_updated", "bar", self.fake.house["queues"][0])
+        state = await screen.until(lambda s: [t["title"] for t in s["queue"]] == ["Left Sock Boogie", "Kettle On"])
+        state = await screen.until(lambda s: s["event"]["type"] == "unplayable")
+        self.assertEqual(state["event"]["data"], {"title": "Tin Roof Lullaby"})
 
     async def test_friendly_errors(self) -> None:
         screen = await self.screen()
@@ -566,6 +847,106 @@ class ModelTest(unittest.TestCase):
         track = model.track_from_queue_item({"queue_item_id": "x", "name": "Neil Diamond - Cracklin' Rosie (70)"})
         self.assertEqual((track["artist"], track["title"]), ("Neil Diamond", "Cracklin' Rosie (70)"))
         self.assertEqual(track["genres"], [])
+
+
+class FirmwareShelfTest(unittest.IsolatedAsyncioTestCase):
+    """Publishing a build to the hub and fetching it back, as a panel would."""
+
+    SYSTEM = "/nix/store/" + "a" * 32 + "-nixos-system-superbird-25.05"
+    NARINFO = "a" * 32 + ".narinfo"
+    NAR = "nar/" + "b" * 52 + ".nar.zst"
+
+    async def asyncSetUp(self) -> None:
+        import tempfile
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.tmp.name) / "firmware"
+        await self.serve(FirmwareShelf(self.folder, "s3cret"))
+
+    async def serve(self, shelf: FirmwareShelf) -> None:
+        if getattr(self, "client", None):
+            await self.client.close()
+        app = web.Application()
+        shelf.add_routes(app)
+        self.client = TestClient(TestServer(app))
+        await self.client.start_server()
+
+    async def asyncTearDown(self) -> None:
+        await self.client.close()
+        self.tmp.cleanup()
+
+    async def put(self, name: str, body: bytes, token: str | None = "s3cret") -> int:
+        headers = {"Authorization": f"Bearer {token}"} if token is not None else {}
+        return (await self.client.put(f"/homie/firmware/{name}", data=body, headers=headers)).status
+
+    async def test_publish_then_fetch(self) -> None:
+        self.assertEqual((await self.client.get("/homie/firmware/latest.json")).status, 404)
+        latest = json.dumps({"version": "v9", "system": self.SYSTEM, "published": "now"}).encode()
+        # A build cannot be named before its own entry has arrived.
+        self.assertEqual(await self.put("latest.json", latest), 409)
+        big = bytes(range(256)) * 4000
+        self.assertEqual(await self.put("cache/" + self.NAR, big), 200)
+        self.assertEqual(await self.put("cache/" + self.NARINFO, b"StorePath: x\n"), 200)
+        self.assertEqual(await self.put("cache/nix-cache-info", b"StoreDir: /nix/store\n"), 200)
+        self.assertEqual(await self.put("latest.json", latest), 200)
+        got = await self.client.get("/homie/firmware/cache/" + self.NAR)
+        self.assertEqual(await got.read(), big)
+        self.assertEqual((await (await self.client.get("/homie/firmware/latest.json")).json())["version"], "v9")
+        self.assertEqual((await self.client.head("/homie/firmware/cache/" + self.NARINFO)).status, 200)
+        self.assertEqual((await self.client.head("/homie/firmware/cache/" + "c" * 32 + ".narinfo")).status, 404)
+        # Nothing half-written is left behind.
+        self.assertEqual([p.name for p in self.folder.rglob("*.part")], [])
+
+    async def test_uploads_need_the_token(self) -> None:
+        self.assertEqual(await self.put("cache/" + self.NARINFO, b"x", token=None), 401)
+        self.assertEqual(await self.put("cache/" + self.NARINFO, b"x", token="wrong"), 401)
+        self.assertFalse((self.folder / "cache" / self.NARINFO).exists())
+        # A hub with no token takes nothing, whatever is presented.
+        await self.serve(FirmwareShelf(self.folder, ""))
+        self.assertEqual(await self.put("cache/" + self.NARINFO, b"x", token=""), 403)
+        # The token may live in a file beside the builds, and is never served.
+        (self.folder).mkdir(parents=True, exist_ok=True)
+        (self.folder / "upload-token").write_text("from-a-file\n")
+        self.assertEqual(await self.put("cache/" + self.NARINFO, b"x", token="from-a-file"), 200)
+        self.assertEqual((await self.client.get("/homie/firmware/cache/upload-token")).status, 404)
+        self.assertEqual((await self.client.get("/homie/firmware/upload-token")).status, 404)
+
+    async def test_only_cache_files_are_taken(self) -> None:
+        for name in ("cache/../upload-token", "cache/evil.sh", "cache/nar/../../x", "cache/" + "A" * 32 + ".narinfo",
+                     "cache/nar/short.nar"):
+            self.assertIn(await self.put(name, b"x"), (400, 404, 405), name)
+        self.assertEqual(await self.put("latest.json", b"not json"), 400)
+        bad = json.dumps({"version": "v9", "system": "/etc/passwd"}).encode()
+        self.assertEqual(await self.put("latest.json", bad), 400)
+        self.assertEqual(sorted(p.name for p in self.folder.rglob("*") if p.is_file()), [])
+
+    async def test_the_installer_is_served_in_pieces(self) -> None:
+        self.assertEqual((await self.client.get("/homie/firmware/installer/meta.json")).status, 404)
+        image = bytes(range(256)) * 2048   # half a megabyte standing in for gigabytes
+        self.assertEqual(await self.put("installer/rootfs.img", image, token="wrong"), 401)
+        self.assertEqual(await self.put("installer/rootfs.img", image), 200)
+        self.assertEqual(await self.put("installer/meta.json", b'{"steps": []}'), 200)
+        self.assertEqual(await self.put("installer/boot/superbird.bootloader.img", b"boot"), 200)
+        whole = await self.client.get("/homie/firmware/installer/rootfs.img")
+        self.assertEqual(whole.status, 200)
+        self.assertEqual(int(whole.headers["Content-Length"]), len(image))
+        self.assertTrue(whole.headers.get("ETag") or whole.headers.get("Last-Modified"))
+        self.assertEqual(await whole.read(), image)
+        # A piece from the middle, as the browser asks for it.
+        piece = await self.client.get("/homie/firmware/installer/rootfs.img", headers={"Range": "bytes=1000-4999"})
+        self.assertEqual(piece.status, 206)
+        self.assertEqual(piece.headers["Content-Range"], f"bytes 1000-4999/{len(image)}")
+        self.assertEqual(await piece.read(), image[1000:5000])
+        # Only an installer's own files, and never anything from elsewhere on the shelf.
+        for name in ("installer/evil.sh", "installer/../upload-token", "installer/boot/../../latest.json", "installer/boot/x.txt"):
+            self.assertIn(await self.put(name, b"x"), (400, 404, 405), name)
+        self.assertEqual((await self.client.get("/homie/firmware/installer/upload-token")).status, 404)
+        self.assertEqual((await self.client.get("/homie/firmware/installer/nothing.img")).status, 404)
+
+    async def test_a_hub_with_no_shelf_offers_nothing(self) -> None:
+        await self.serve(FirmwareShelf(None, "s3cret"))
+        self.assertEqual((await self.client.get("/homie/firmware/latest.json")).status, 404)
+        self.assertEqual(await self.put("cache/" + self.NARINFO, b"x"), 403)
 
 
 if __name__ == "__main__":

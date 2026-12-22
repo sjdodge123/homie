@@ -112,6 +112,106 @@ Tracks from the hub may carry three fields beyond those in `state.js`:
 For tracks from a search, `id` is the music system's address for the item. For
 the playing track and queued tracks it is the queue item id.
 
+## Starting something
+
+A speaker can take several seconds to wake and begin a stream. So a press is
+never met with silence, `state.starting` is set the moment the hub asks the
+music system to play something that is not playing yet:
+
+    "starting": {"title": "Party Starter", "by": null, "at": 1766350000000}
+
+It is `null` otherwise, and goes back to `null` when the music begins. `at` is
+the hub's clock, like `positionAt`. If nothing has begun after 25 seconds the
+hub clears it and emits a `stalled` event with the same `title`. A screen
+should also react to its own press at once, without waiting for the state.
+
+## A song that would not play
+
+The music system passes over a song it cannot play (the service refused it, a
+sign-in ran out) and tells nobody. On a screen that looks like a song appearing
+and then vanishing. The hub works out when it has happened and emits an
+`unplayable` event with the song's `title`. It says so when:
+
+- a song that a screen asked for by name was not the one that came on;
+- a song came up and the queue moved to the next one within 30 seconds, with
+  none of it heard, and no screen had skipped it;
+- the music system marks a queued song as unavailable. Such a song is also
+  left out of `queue`.
+
+The second of these is a judgement: somebody skipping from another app before
+a song has begun looks the same.
+
+## Adding a song
+
+`enqueue` and `voicePick` are answered when Music Assistant has taken the
+song, which can be many seconds for a streaming song. The hub answers them
+in the background, so the screen's pings are still answered meanwhile. A
+screen should show that the add is on its way until the reply arrives, and
+give it longer than other commands.
+
+- **It worked.** The reply is `ok`. An `added` event follows once the song
+  has a row in the queue, with `title`, `by` (the guest's name, or null from
+  a panel) and `qid`, the new row's id, so a screen can point it out. If the
+  hub cannot find the row within about four seconds it sends `added` with a
+  null `qid`. On a speaker that was stopped the song is played, not queued:
+  `added` is sent at once with a null `qid`, and `starting` is set.
+- **It was refused.** The reply has `ok` false and an `error` to show. No
+  `added` event follows and nothing was added.
+- **It was asked for twice.** The same song from the same screen while the
+  first add is still unanswered is refused with "That one is already on its
+  way.", so a second press cannot add it twice.
+
+## Music that Homie did not start
+
+Somebody casts from another app to a speaker, or asks the speaker itself for
+a song. The speaker is busy, and Homie's queue for it knows nothing of it.
+The hub reads this from what Music Assistant reports about each player, and
+says so in the state:
+
+- Each entry in `zones` for such a speaker carries `elsewhere`: `app` (a
+  name to show, such as "Spotify"), `playback` and `title` (empty when the
+  app does not say).
+- For the speaker a screen is tuned in to, `state.elsewhere` is the whole
+  picture, or null: `app`, `appId`, `kind` (`app`, `input` or `source`),
+  `playback`, `track` (shaped like any other track, or null), `position`
+  and `positionAt`, `can` (`pause` and `skip`), and `via` (a group's id when
+  the speaker is only following that group).
+
+Nothing is controlled through this: it is what is there, not a way to change
+it. Starting something from Homie on that speaker takes it over, and the
+other app's session cannot be handed back afterwards.
+
+## The board on a Chromecast screen
+
+`state.displays` lists the screens the board can be shown on: `id`, `name`,
+`model`, `kind`, `showing` (`zone` and `url`, or null) and, when a screen
+keeps closing the board, `problem`. It is empty on a hub that does not cast.
+
+| Command | Arguments | |
+|---|---|---|
+| `showBoard` | `display`, `zone` (optional) | puts the board on that screen, following `zone` or the asker's own speaker |
+| `stopBoard` | `display` | takes the board off; `stopped` is false if it was not there |
+
+Both take seconds and are answered in the background. A screen that is busy
+with another app is refused with a sentence to show; the hub never takes a
+screen over. The board is opened at the hub's own address (`HOMIE_CAST_URL`),
+because a Chromecast does not use the home's name server. A Cast device runs
+one app at a time, so the board belongs on a screen that is not one of the
+speakers the music is on.
+
+## Panel firmware
+
+When the hub is given a folder to keep builds in, it is a shelf for panel
+firmware. `GET /homie/firmware/latest.json` names the newest build:
+`version`, `system` (its store path) and `published`; 404 when there is
+none. `/homie/health` carries the same version as `firmware`. The build
+itself is an ordinary Nix binary cache under `/homie/firmware/cache/`.
+
+Publishing is a `PUT` to the same addresses with `Authorization: Bearer`
+and the hub's upload token. Only the file names a binary cache uses are
+taken, and `latest.json` last, once the build it names has arrived. The hub
+does not check signatures: panels do, against a key in their own firmware.
+
 ## Voice search
 
 Press-to-talk, used only to fill in a search. `/homie/health` reports

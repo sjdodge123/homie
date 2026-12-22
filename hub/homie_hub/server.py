@@ -13,6 +13,7 @@ import hashlib
 import itertools
 import json
 import logging
+import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -22,7 +23,9 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, FormData, WSMsgType, web
 
-from . import __version__, model
+from . import __version__, elsewhere, model
+from .cast import BoardCaster, CastError
+from .firmware import FirmwareShelf
 from .ma import MusicAssistant, MusicAssistantError
 
 log = logging.getLogger("homie.hub")
@@ -39,6 +42,16 @@ VOICE_FAILED = "I couldn't work out what was said. Try again in a moment."
 VOICE_MAX_BYTES = 3_000_000   # about a minute of compressed speech
 VOICE_LISTEN_SECONDS = 20     # give up if no recording arrives
 VOICE_RESULTS_SECONDS = 60    # how long results wait for a choice
+UNPLAYABLE_SECONDS = 30       # a song dropped sooner than this, unheard, could not be played
+START_SECONDS = 25            # how long a speaker may take to begin playing
+ADDED_WAIT_SECONDS = 4        # how long to look for a song just added before saying so anyway
+# Commands that wait on Music Assistant finding a stream, which can take many
+# seconds. They are answered in the background so the screen that sent one
+# still gets its pings answered and can do other things meanwhile.
+SLOW_COMMANDS = {"enqueue", "voicePick", "playPick", "showBoard", "stopBoard"}
+TEND_SECONDS = 60             # how often to look after boards that are up on screens
+# How a phone's browser names itself.
+PHONE_BROWSER = re.compile(r"Mobi|Android|iPhone|iPod")
 DUCK_TO = 0.3                 # music drops to this share of its level
 DUCK_FLOOR = 4
 
@@ -91,14 +104,32 @@ class Screen:
 
 class Hub:
     def __init__(
-        self, ma_url: str, ma_token: str, ui_dir: Path, hidden: set[str], stt: SpeechToText | None = None
+        self, ma_url: str, ma_token: str, ui_dir: Path, hidden: set[str], stt: SpeechToText | None = None,
+        firmware: FirmwareShelf | None = None,
+        caster: BoardCaster | None = None,
+        cast_url: str = "",
     ):
         self.ma = MusicAssistant(ma_url, ma_token, self._on_ma_event, self._on_ma_connected)
+        self.firmware = firmware or FirmwareShelf(None)
+        # Shows the board on Chromecast screens. None: this hub does not cast.
+        self.caster = caster
+        # The hub's address as a Chromecast can open it: a number, not a name
+        # that only the home's own name server knows.
+        self.cast_url = cast_url.rstrip("/")
         self.ui_dir = ui_dir
         self.hidden = hidden
         self.stt = stt
         # Speakers lowered for voice search: the level to go back to.
         self.ducked: dict[str, int] = {}
+        # Speakers asked to play something that has not begun yet.
+        self.starting: dict[str, dict] = {}
+        # What each of those was asked for, to tell whether it is what began.
+        self._asked: dict[str, dict] = {}
+        # The song each speaker is on, and how much of it has been heard.
+        self._on_now: dict[str, dict] = {}
+        # When a screen last changed the song on a speaker.
+        self._moved: dict[str, float] = {}
+        self._unplayable_said: OrderedDict[str, None] = OrderedDict()
         self.players: dict[str, dict] = {}
         self.queues: dict[str, dict] = {}
         self.upcoming: dict[str, list[dict]] = {}
@@ -109,6 +140,8 @@ class Hub:
         self.added_by: dict[str, str] = {}
         self.votes: dict[str, int] = {}
         self._pending_adds: list[dict] = []
+        self._adding: set[tuple] = set()   # adds asked for and not yet answered
+        self._pointed_out: list[str] = []  # queue rows already matched to an add
         self._live_since: dict[str, tuple[str, int]] = {}
         self._art_urls: OrderedDict[str, str] = OrderedDict()
         self._art_cache: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
@@ -151,6 +184,8 @@ class Hub:
             qid = data["queue_id"]
             before = self.queues.get(qid) or {}
             self.queues[qid] = data
+            self._watch_song(qid, before, data)
+            self._settle_start(qid, data)
             moved = (
                 event == "queue_items_updated"
                 or before.get("current_index") != data.get("current_index")
@@ -164,12 +199,87 @@ class Hub:
             expected = (queue.get("elapsed_time") or 0) + (time.time() - stamp)
             queue["elapsed_time"] = float(data)
             queue["elapsed_time_last_updated"] = time.time()
+            self._heard(object_id, float(data))
             if queue.get("state") == "playing" and abs(expected - data) < 1.5:
                 # Screens count forward themselves; only a jump is news.
                 return
         else:
             return
         self.schedule_broadcast()
+
+    # ---- songs that would not play -----------------------------------------
+    #
+    # The music system passes over a song it cannot play (a service refused
+    # it, a sign-in ran out) without telling anybody. On a screen that looks
+    # like the song appearing and vanishing, so the hub works out when it has
+    # happened and says so with an "unplayable" event.
+
+    def _unplayable(self, zone: str, title: str, key: Any, quiet: bool = False) -> None:
+        key = str(key or title)
+        if not title or key in self._unplayable_said:
+            return
+        self._unplayable_said[key] = None
+        while len(self._unplayable_said) > 200:
+            self._unplayable_said.popitem(last=False)
+        if quiet:
+            return
+        log.info("could not play %r on %s", title, zone)
+        self.emit(zone, "unplayable", title=title)
+
+    def _heard(self, zone: str, elapsed: float) -> None:
+        song = self._on_now.get(zone)
+        # A position from the song before can arrive late: one that is further
+        # in than this song has been on is not this song's.
+        if song and elapsed <= time.time() - song["since"] + 3:
+            song["heard"] = max(song["heard"], elapsed)
+
+    def _watch_song(self, zone: str, before: dict, data: dict) -> None:
+        """Notice a song that came up and was dropped without being heard."""
+        item = data.get("current_item") or {}
+        qid = item.get("queue_item_id")
+        song = self._on_now.get(zone)
+        if song and song["qid"] == qid:
+            self._heard(zone, float(data.get("elapsed_time") or 0))
+            return
+        now = time.time()
+        if song and qid:
+            was, new = before.get("current_index"), data.get("current_index")
+            if (
+                song["plays"]
+                and song["heard"] < 1.5
+                and now - song["since"] <= UNPLAYABLE_SECONDS
+                and isinstance(was, int) and new == was + 1   # passed over, not replaced
+                and self._moved.get(zone, 0) < song["since"]  # and nobody here skipped it
+            ):
+                self._unplayable(zone, song["title"], song["qid"])
+        if not qid:
+            self._on_now.pop(zone, None)
+            return
+        track = model.track_from_queue_item(item)
+        media = item.get("media_item") or {}
+        self._on_now[zone] = {
+            "qid": qid, "title": track["title"], "since": now, "heard": 0.0,
+            # A station has no length and no position to judge by.
+            "plays": media.get("media_type") != "radio" and (track.get("duration") or 0) > 30,
+        }
+
+    def _settle_start(self, zone: str, data: dict) -> None:
+        """Clear "starting" once the music is on, and check it is what was asked for."""
+        mark = self.starting.get(zone)
+        if mark is None or data.get("state") != "playing":
+            return
+        asked = self._asked.get(zone) or {}
+        if asked.get("mark") is not mark:
+            asked = {}
+        item = data.get("current_item") or {}
+        if asked.get("from") is not None and item.get("queue_item_id") == asked["from"]:
+            return  # still on the song that was playing when it was asked for
+        del self.starting[zone]
+        self._asked.pop(zone, None)
+        wanted = asked.get("is_it")
+        if wanted and item and not wanted(item):
+            # Something else came on: the one asked for was passed over.
+            self._unplayable(zone, mark["title"], asked.get("key"))
 
     async def _refresh_upcoming(self, zone_id: str) -> None:
         if zone_id in self._refreshing:
@@ -183,7 +293,14 @@ class Hub:
             items = await self.ma.command(
                 "player_queues/items", queue_id=zone_id, limit=UPCOMING_LIMIT, offset=offset
             )
-            self.upcoming[zone_id] = items or []
+            items = items or []
+            first = zone_id not in self.upcoming
+            for item in items:
+                # The music system marks a song it could not fetch and passes over it.
+                if item.get("available") is False:
+                    title = model.track_from_queue_item(item)["title"]
+                    self._unplayable(zone_id, title, item.get("queue_item_id"), quiet=first)
+            self.upcoming[zone_id] = [item for item in items if item.get("available") is not False]
             self._attribute(zone_id)
         except MusicAssistantError as err:
             log.warning("could not read the queue of %s: %s", zone_id, err)
@@ -192,19 +309,43 @@ class Hub:
         self.schedule_broadcast()
 
     def _attribute(self, zone_id: str) -> None:
-        """Match songs guests just added to the queue items they became."""
+        """Match songs just added to the queue items they became.
+
+        That is how a queue row gets the name of the guest who added it, and
+        how the "added" event can point screens at the new row.
+        """
         cutoff = time.time() - 30
         self._pending_adds = [p for p in self._pending_adds if p["at"] > cutoff]
-        for item in self.upcoming.get(zone_id, []):
+        # Newest first: the same song may already be further up the queue.
+        for item in reversed(self.upcoming.get(zone_id, [])):
             qid = item.get("queue_item_id")
-            if qid in self.added_by:
+            if qid in self.added_by or qid in self._pointed_out:
                 continue
-            uri = (item.get("media_item") or {}).get("uri")
+            media = item.get("media_item") or {}
             for pending in self._pending_adds:
-                if pending["zone"] == zone_id and pending["uri"] == uri:
+                if pending["zone"] != zone_id:
+                    continue
+                # The same address, or failing that the same name: a song can
+                # come back under the address it has in the library.
+                same_name = bool(pending["title"]) and (media.get("name") or "").casefold() == pending["title"].casefold()
+                if media.get("uri") != pending["uri"] and not same_name:
+                    continue
+                if pending["by"]:
                     self.added_by[qid] = pending["by"]
-                    self._pending_adds.remove(pending)
-                    break
+                self._pointed_out.append(qid)
+                del self._pointed_out[:-200]
+                self._pending_adds.remove(pending)
+                if not pending["said"]:
+                    pending["said"] = True
+                    self.emit(zone_id, "added", title=pending["title"] or "A song", by=pending["by"], qid=qid)
+                break
+
+    async def _added_anyway(self, pending: dict) -> None:
+        """Say a song was added even though its row in the queue was not found."""
+        await asyncio.sleep(ADDED_WAIT_SECONDS)
+        if not pending["said"]:
+            pending["said"] = True
+            self.emit(pending["zone"], "added", title=pending["title"] or "A song", by=pending["by"], qid=None)
 
     async def _refresh_picks(self) -> None:
         picks: list[dict] = []
@@ -297,6 +438,36 @@ class Hub:
         self.events[zone_id] = {"seq": next(self._seq), "type": kind, "at": now_ms(), "data": data}
         self.schedule_broadcast()
 
+    def _starting(self, zone: str, title: str, by: str | None, is_it=None, key: Any = None) -> None:
+        """Tell screens at once that something is on its way.
+
+        A speaker can take several seconds to wake and begin a stream. Without
+        this a press looks as if it did nothing.
+
+        is_it, when one song was asked for, says whether a queue item is that
+        song: if a different one comes on, the song could not be played.
+        """
+        mark = {"title": title, "by": by, "at": now_ms()}
+        self.starting[zone] = mark
+        queue = self.queues.get(zone) or {}
+        playing = queue.get("state") == "playing"
+        self._asked[zone] = {
+            "mark": mark, "is_it": is_it, "key": key,
+            # Music already on carries on for a moment: that is not the start.
+            "from": (queue.get("current_item") or {}).get("queue_item_id") if playing else None,
+        }
+        self._moved[zone] = time.time()
+        self.schedule_broadcast()
+
+        async def give_up() -> None:
+            await asyncio.sleep(START_SECONDS)
+            if self.starting.get(zone) is mark:
+                del self.starting[zone]
+                self._asked.pop(zone, None)
+                self.emit(zone, "stalled", title=title, by=by)
+
+        self._spawn(give_up())
+
     def state_for(self, screen: Screen) -> dict:
         zones = model.sort_zones(
             [
@@ -305,13 +476,28 @@ class Hub:
                 if model.is_offered(p, self.hidden)
             ]
         )
+        # Speakers that something other than Homie is playing on: an app
+        # somebody cast from, or a source on the device itself.
+        busy = elsewhere.report(self.players, self.queues)
+        for zone in zones:
+            other = busy.get(zone["id"])
+            if other:
+                zone["elsewhere"] = {
+                    "app": other["app"],
+                    "playback": other["playback"],
+                    "title": (other["track"] or {}).get("title") or "",
+                }
         state: dict[str, Any] = {
             "connected": self.ma.connected,
             "me": {"id": screen.id, "name": screen.name, "label": screen.label},
             "zone": None,
             "zones": zones,
+            "elsewhere": None,
+            # Screens the board can be shown on; empty when the hub does not cast.
+            "displays": self.caster.displays() if self.caster else [],
             "picks": self.picks,
             "voice": {"phase": "off", "text": "", "results": [], "owner": None, "by": None},
+            "starting": self.starting.get(screen.zone) if screen.zone else None,
             "event": None,
         }
         player = self.players.get(screen.zone) if screen.zone else None
@@ -348,6 +534,10 @@ class Hub:
                 state["volume"] = self.ducked[screen.zone]
             state["voice"] = self.voice.get(screen.zone, state["voice"])
             state["event"] = self.events.get(screen.zone)
+            other = busy.get(screen.zone)
+            if other:
+                self._with_art(other["track"])
+                state["elsewhere"] = other
         else:
             state.update(model.zone_state(None, None, []))
         if not state["positionAt"]:
@@ -379,6 +569,16 @@ class Hub:
 
     # ---- commands ---------------------------------------------------------
 
+    async def _ask(self, zone: str, command: str, **args: Any) -> Any:
+        """Send a command that should start playback; forget "starting" if refused."""
+        try:
+            return await self.ma.command(command, **args)
+        except MusicAssistantError:
+            self.starting.pop(zone, None)
+            self._asked.pop(zone, None)
+            self.schedule_broadcast()
+            raise
+
     def _zone(self, screen: Screen) -> str:
         if not screen.zone or screen.zone not in self.players:
             raise CommandError("Tune in to a speaker first.")
@@ -402,6 +602,51 @@ class Hub:
         screen.zone = None
         self.schedule_broadcast()
 
+    # ---- the board on a Chromecast screen ---------------------------------
+
+    def _caster(self) -> BoardCaster:
+        if self.caster is None or not self.caster.available:
+            raise CommandError("Casting is not set up on this hub.")
+        return self.caster
+
+    async def cmd_showBoard(self, screen: Screen, display: str = "", zone: str = "", **_: Any) -> dict:
+        """Put the board on a screen, following the asker's speaker unless told another."""
+        caster = self._caster()
+        follow = zone or screen.zone or None
+        if follow and follow not in self.players:
+            raise CommandError("That speaker is not available.")
+        if not self.cast_url:
+            raise CommandError("The hub does not know its own address for a Chromecast. Set HOMIE_CAST_URL.")
+        try:
+            # Never taken over from here: a screen that is busy with something
+            # else is refused, so nobody's film is stopped by a press.
+            shown = await caster.show(str(display), self.cast_url, follow)
+        except CastError as err:
+            raise CommandError(str(err)) from err
+        self.schedule_broadcast()
+        return {"name": shown["name"], "zone": shown["zone"]}
+
+    async def cmd_stopBoard(self, screen: Screen, display: str = "", **_: Any) -> dict:
+        caster = self._caster()
+        try:
+            stopped = await caster.stop_showing(str(display))
+        except CastError as err:
+            raise CommandError(str(err)) from err
+        self.schedule_broadcast()
+        return {"stopped": stopped}
+
+    async def _tend_boards(self) -> None:
+        """Put back a board its screen has dropped; let go of one that was replaced."""
+        while True:
+            await asyncio.sleep(TEND_SECONDS)
+            try:
+                done = await self.caster.tend() if self.caster else {}
+            except Exception:  # noqa: BLE001 - a screen misbehaving must not stop the hub
+                log.exception("looking after the boards failed")
+                continue
+            if any(what != "kept" for what in done.values()):
+                self.schedule_broadcast()
+
     async def cmd_setName(self, screen: Screen, name: str | None = None, **_: Any) -> None:
         screen.name = (name or "").strip()[:40] or None
         self.schedule_broadcast()
@@ -415,7 +660,9 @@ class Hub:
         if not queue.get("items"):
             raise CommandError("Nothing to play yet. Pick something first.")
         command = "player_queues/play" if queue.get("state") == "paused" else "player_queues/resume"
-        await self.ma.command(command, queue_id=zone)
+        current = queue.get("current_item") or {}
+        self._starting(zone, model.track_from_queue_item(current)["title"] if current else "", screen.name)
+        await self._ask(zone, command, queue_id=zone)
         self.emit(zone, "wake" if before == "stopped" else "play", by=screen.name)
 
     async def cmd_pause(self, screen: Screen, **_: Any) -> None:
@@ -437,11 +684,13 @@ class Hub:
 
     async def cmd_next(self, screen: Screen, **_: Any) -> None:
         zone = self._zone(screen)
+        self._moved[zone] = time.time()
         await self.ma.command("player_queues/next", queue_id=zone)
         self.emit(zone, "skip", dir=1, by=screen.name)
 
     async def cmd_previous(self, screen: Screen, **_: Any) -> None:
         zone = self._zone(screen)
+        self._moved[zone] = time.time()
         await self.ma.command("player_queues/previous", queue_id=zone)
         self.emit(zone, "skip", dir=-1, by=screen.name)
 
@@ -484,7 +733,12 @@ class Hub:
     async def cmd_playQueueItem(self, screen: Screen, index: Any = None, **_: Any) -> None:
         zone = self._zone(screen)
         item = self._upcoming_item(zone, index)
-        await self.ma.command("player_queues/play_index", queue_id=zone, index=item["queue_item_id"])
+        qid = item["queue_item_id"]
+        self._starting(
+            zone, model.track_from_queue_item(item)["title"], screen.name,
+            is_it=lambda now: now.get("queue_item_id") == qid, key=qid,
+        )
+        await self._ask(zone, "player_queues/play_index", queue_id=zone, index=qid)
         self.emit(zone, "skip", dir=1, by=screen.name)
 
     async def cmd_boost(self, screen: Screen, index: Any = None, **_: Any) -> None:
@@ -502,13 +756,37 @@ class Hub:
         uri = (track or {}).get("id")
         if not uri or "://" not in str(uri):
             raise CommandError("That song cannot be added.")
+        title = (track or {}).get("title") or ""
+        # A second press before the first is answered would add the song twice.
+        key = (screen.id, zone, uri)
+        if key in self._adding:
+            raise CommandError("That one is already on its way.")
         stopped = model.playback(self.queues.get(zone), self.players.get(zone)) == "stopped"
-        if screen.name:
-            self._pending_adds.append({"zone": zone, "uri": uri, "by": screen.name, "at": time.time()})
-        await self.ma.command(
-            "player_queues/play_media", queue_id=zone, media=uri, option="play" if stopped else "add"
-        )
-        self.emit(zone, "added", title=(track or {}).get("title") or "A song", by=screen.name, qid=None)
+        # On a quiet speaker the song is played, not queued, and is said at
+        # once. Otherwise "added" waits until the song has a row to point at.
+        pending = {"zone": zone, "uri": uri, "title": title, "by": screen.name, "at": time.time(), "said": stopped}
+        self._pending_adds.append(pending)
+        if stopped:
+
+            def is_it(now: dict) -> bool:
+                # The same address, or failing that the same name: a song can
+                # come back under the address it has in the library.
+                media = now.get("media_item") or {}
+                return media.get("uri") == uri or (media.get("name") or "").casefold() == title.casefold()
+
+            self._starting(zone, title, screen.name, is_it=is_it if title else None, key=uri)
+        self._adding.add(key)
+        try:
+            await self._ask(zone, "player_queues/play_media", queue_id=zone, media=uri, option="play" if stopped else "add")
+        except Exception:
+            self._pending_adds[:] = [p for p in self._pending_adds if p is not pending]
+            raise
+        finally:
+            self._adding.discard(key)
+        if stopped:
+            self.emit(zone, "added", title=title or "A song", by=screen.name, qid=None)
+        elif not pending["said"]:
+            self._spawn(self._added_anyway(pending))
 
     async def cmd_search(self, screen: Screen, text: str = "", **_: Any) -> list[dict]:
         text = text.strip()
@@ -522,9 +800,11 @@ class Hub:
 
     async def cmd_playPick(self, screen: Screen, id: str = "", **_: Any) -> None:  # noqa: A002 - protocol name
         zone = self._zone(screen)
-        if not any(p["id"] == id for p in self.picks):
+        pick = next((p for p in self.picks if p["id"] == id), None)
+        if pick is None:
             raise CommandError("That pick is no longer on offer.")
-        await self.ma.command("player_queues/play_media", queue_id=zone, media=id, option="replace")
+        self._starting(zone, pick["title"], screen.name)
+        await self._ask(zone, "player_queues/play_media", queue_id=zone, media=id, option="replace")
         self.emit(zone, "wake", by=screen.name)
 
     # ---- voice search -----------------------------------------------------
@@ -694,6 +974,8 @@ class Hub:
                 "musicAssistant": self.ma.connected,
                 "voice": self.stt is not None,
                 "screens": len(self.screens),
+                # The newest panel firmware on offer, if any has been published.
+                "firmware": (self.firmware.latest() or {}).get("version"),
                 "serverTime": now_ms(),
             }
         )
@@ -718,7 +1000,10 @@ class Hub:
                 elif kind == "hello":
                     await self._hello(screen, data)
                 elif kind == "cmd" and screen in self.screens:
-                    await self._run(screen, data)
+                    if data.get("name") in SLOW_COMMANDS:
+                        self._spawn(self._run(screen, data))
+                    else:
+                        await self._run(screen, data)
         finally:
             self.screens.discard(screen)
             if screen.zone and (self.voice.get(screen.zone) or {}).get("owner") == screen.id:
@@ -773,9 +1058,16 @@ class Hub:
         app.router.add_get("/homie/ws", self.handle_ws)
         app.router.add_get("/homie/art/{key}", self.handle_art)
         app.router.add_post("/homie/voice/{screen}", self.handle_voice)
+        self.firmware.add_routes(app)
         if self.ui_dir.is_dir():
-            async def index(_request: web.Request) -> web.StreamResponse:
-                raise web.HTTPFound("/panel.html")
+            async def index(request: web.Request) -> web.StreamResponse:
+                # The plain address gives each kind of device the page made
+                # for it: a phone the remote, anything bigger the panel,
+                # filling the window and with the mouse pointer showing. A
+                # Car Thing asks for its page by name and never comes here.
+                if PHONE_BROWSER.search(request.headers.get("User-Agent", "")):
+                    raise web.HTTPFound("/phone.html")
+                raise web.HTTPFound("/panel.html?pointer=1&fit=1")
 
             app.router.add_get("/", index)
             app.router.add_static("/", self.ui_dir)
@@ -785,9 +1077,14 @@ class Hub:
         async def start(_app: web.Application) -> None:
             self._http = ClientSession(timeout=ClientTimeout(total=10))
             self._ma_task = asyncio.create_task(self.ma.run())
+            # Only listens for Cast devices; nothing is shown until asked.
+            if self.caster is not None and await self.caster.start():
+                self._spawn(self._tend_boards())
 
         async def stop(_app: web.Application) -> None:
             self._ma_task.cancel()
+            if self.caster is not None:
+                await self.caster.close()
             if self._http is not None:
                 await self._http.close()
 

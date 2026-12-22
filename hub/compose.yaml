@@ -43,6 +43,14 @@ services:
       - STT_URL=${STT_URL:-}
       - STT_MODEL=${STT_MODEL:-Systran/faster-whisper-small}
       - STT_LANGUAGE=${STT_LANGUAGE:-}
+      # Panel firmware updates: where published builds are kept. A build is
+      # about a gigabyte the first time. To let scripts/publish-firmware.sh
+      # upload, put a long random token in a file named upload-token in this
+      # folder, and the same token in firmware/keys/upload-token on the
+      # machine that builds.
+      - HOMIE_FIRMWARE_DIR=/firmware
+    volumes:
+      - ${HOMIE_DATA_DIR:-./data}/firmware:/firmware
 
   # Optional: only needed for the YouTube Music source. Google requires a
   # "proof of origin" token before anything plays, and this generates them.

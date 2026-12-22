@@ -7,6 +7,20 @@ Settings come from the environment:
   HOMIE_PORT    Port the hub listens on. Default 8380
   HOMIE_UI_DIR  Folder holding the pages to serve. Default ./ui, then ../ui
   HOMIE_HIDE    Speakers not to offer, by name or id, separated by commas
+  HOMIE_FIRMWARE_DIR    Folder to keep published panel firmware in. Left
+                        unset, the hub offers panels no updates.
+  HOMIE_FIRMWARE_TOKEN  What a publisher must present to upload firmware.
+                        Without it the hub reads the token from a file named
+                        upload-token in that folder; with neither, uploads
+                        are refused.
+  HOMIE_CAST            "off" keeps the hub from looking for Chromecast
+                        screens to show the board on. Default: on, when the
+                        PyChromecast library is installed.
+  HOMIE_CAST_URL        The hub's address as a Chromecast can open it, such as
+                        http://192.168.1.10:8380. Chromecasts ignore a home's
+                        own name server, so this has to be a number or a name
+                        that resolves publicly. Default: this machine's
+                        address on the home network and HOMIE_PORT.
   STT_URL       Speech-to-text server for voice search, e.g. http://host:8000.
                 Any server with the /v1/audio/transcriptions interface works.
                 Leave unset and voice search politely says it is not set up.
@@ -25,7 +39,24 @@ from pathlib import Path
 
 from aiohttp import web
 
+from .cast import BoardCaster
+from .firmware import FirmwareShelf
 from .server import Hub, SpeechToText
+
+
+def own_address() -> str:
+    """This machine's address on the home network, or "" if it has none."""
+    import socket
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        # Nothing is sent: connecting a UDP socket only picks the way out.
+        probe.connect(("192.0.2.1", 9))
+        return probe.getsockname()[0]
+    except OSError:
+        return ""
+    finally:
+        probe.close()
 
 
 def main() -> None:
@@ -53,8 +84,15 @@ def main() -> None:
             language=os.environ.get("STT_LANGUAGE", "").strip(),
             api_key=os.environ.get("STT_API_KEY", "").strip(),
         )
-    hub = Hub(os.environ.get("MA_URL", "http://127.0.0.1:8095"), token, ui_path, hidden, stt)
-    web.run_app(hub.app(), port=int(os.environ.get("HOMIE_PORT", "8380")), print=None)
+    firmware_dir = os.environ.get("HOMIE_FIRMWARE_DIR", "").strip()
+    firmware = FirmwareShelf(Path(firmware_dir) if firmware_dir else None, os.environ.get("HOMIE_FIRMWARE_TOKEN", ""))
+    port = int(os.environ.get("HOMIE_PORT", "8380"))
+    caster = None if os.environ.get("HOMIE_CAST", "").strip().lower() == "off" else BoardCaster()
+    cast_url = os.environ.get("HOMIE_CAST_URL", "").strip()
+    if not cast_url and own_address():
+        cast_url = f"http://{own_address()}:{port}"
+    hub = Hub(os.environ.get("MA_URL", "http://127.0.0.1:8095"), token, ui_path, hidden, stt, firmware, caster, cast_url)
+    web.run_app(hub.app(), port=port, print=None)
 
 
 if __name__ == "__main__":

@@ -1,1 +1,5 @@
 aiohttp>=3.9,<4
+# Casting the board to a Chromecast screen (homie_hub/cast.py): finds Cast
+# devices and speaks their protocol. Optional: without it the hub runs as
+# before and reports that casting is not set up.
+PyChromecast>=14,<15
