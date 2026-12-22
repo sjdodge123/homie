@@ -456,8 +456,8 @@ class HubTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await lands("Mozilla/5.0 (Linux; Android 15; Pixel 9) Chrome/131.0 Mobile Safari/537.36"), "/phone.html")
         self.assertEqual(await lands("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 Safari/604.1"), "/phone.html")
         self.assertEqual(await lands("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0 Safari/537.36"),
-                         "/panel.html?pointer=1&fit=1")
-        self.assertEqual(await lands(""), "/panel.html?pointer=1&fit=1")
+                         "/desktop.html")
+        self.assertEqual(await lands(""), "/desktop.html")
 
     async def test_music_started_elsewhere_is_shown(self) -> None:
         screen = await self.screen(zone="bar")

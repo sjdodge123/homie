@@ -974,7 +974,9 @@
             title: 'The copy is complete and checked',
             body: [
               para(st.backup.parts + ' parts, ' + size(st.backup.bytes) + ', saved in ' + st.backup.where + '.'),
-              notice('Keep that folder somewhere safe. It is the only way to put this Car Thing back as it was, and it belongs to this one Car Thing.')
+              notice(keepEarlier().length
+                ? 'Keep that folder, and read the next line about the earlier one.'
+                : 'Keep that folder somewhere safe. It is the only way to put this Car Thing back as it was, and it belongs to this one Car Thing.')
             ].concat(keepEarlier()),
             actions: [button('Next: install Homie', function () { go('flash', ''); }, 'main')], guide: 'backupDone'
           };
@@ -1153,7 +1155,7 @@
           para('Pick a speaker on it and it is ready to use.'),
           para('From now on it updates itself from the hub. It never needs this cable again.')
         ];
-        if (st.backup) body.push(notice('Keep the folder with the copy of its own software (' + st.backup.where + ') in case you ever want it back as it was.'));
+        if (st.backup && !keepEarlier().length) body.push(notice('Keep the folder with the copy of its own software (' + st.backup.where + ') in case you ever want it back as it was.'));
         keepEarlier().forEach(function (n) { body.push(n); });
         return {
           title: 'This Car Thing is a Homie panel',

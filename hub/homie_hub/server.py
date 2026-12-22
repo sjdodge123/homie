@@ -1062,12 +1062,13 @@ class Hub:
         if self.ui_dir.is_dir():
             async def index(request: web.Request) -> web.StreamResponse:
                 # The plain address gives each kind of device the page made
-                # for it: a phone the remote, anything bigger the panel,
-                # filling the window and with the mouse pointer showing. A
-                # Car Thing asks for its page by name and never comes here.
+                # for it: a phone the remote, anything bigger the desktop
+                # page. A Car Thing asks for its page by name and never comes
+                # here. The panel as a Car Thing shows it is still there for
+                # a desktop, at panel.html?pointer=1&fit=1.
                 if PHONE_BROWSER.search(request.headers.get("User-Agent", "")):
                     raise web.HTTPFound("/phone.html")
-                raise web.HTTPFound("/panel.html?pointer=1&fit=1")
+                raise web.HTTPFound("/desktop.html")
 
             app.router.add_get("/", index)
             app.router.add_static("/", self.ui_dir)

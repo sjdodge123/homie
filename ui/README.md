@@ -484,6 +484,19 @@ mode and a new copy. Each copy goes in a new folder, `car-thing-backup-<date
 and time>`, inside the folder the person picks, so two Car Things never share
 one.
 
+**A copy counts only for the Car Thing it was read from.** While that device
+stays connected, its copy is what the install relies on. Once it has gone
+(an install that stopped, the flow closed and opened again), whatever is
+connected next is copied again before anything is installed on it, unless the
+engine positively says it is the same unit: the device carries an `id`, the
+copy was made from a device with an `id`, and the two are equal. "Cannot
+tell" is treated as "not the same". The real engine's device has no `id`
+today, so with it every reconnect means another copy. The earlier copy is not
+forgotten: the screens name its folder and say to keep it, and after an
+install that stopped they say why (if this is the same Car Thing, the earlier
+copy is the one of it as it was, and the new one is of a half-installed Car
+Thing and is no use for going back).
+
 #### What the owner does, screen by screen
 
 Written on the screens themselves, so nobody needs this file to follow them.
@@ -494,7 +507,7 @@ Written on the screens themselves, so nobody needs this file to follow them.
 | 2. Check this browser | Nothing: it checks by itself. | "This browser can do it", or exactly what to do instead (below). |
 | 3. USB mode | Unplug; hold buttons 1 and 4, the outer two of the four long ones on top; plug in while holding; count to three and let go. | A drawing of the Car Thing with 1 and 4 marked "hold". The screen stays dark, which is how you know it worked. |
 | 4. Connect | Press the button and pick the Car Thing in the browser's own list of USB devices (it is usually listed as GX-CHIP). Usually twice: the first pick makes the Car Thing restart into the mode that can be copied from, the browser forgets a device that restarts, and "Pick it once more" asks again. | What the engine is doing ("Waking up its USB mode…"), then "Pick it once more", then on to the next step. |
-| 5. Back up | Choose a folder, such as Documents. | The do-not-unplug screen (below) with part n of 17 (and when it is being checked), how much has been copied, time left, and where it is going. Then "complete and checked", with the folder to keep. |
+| 5. Back up | Choose a folder, such as Documents. | The do-not-unplug screen (below) with which part it is on, out of however many the engine says there are (and when it is being checked), how much has been copied, time left, and where it is going. Then "complete and checked", with the folder to keep. |
 | 6. Install Homie | Press Install Homie. | The do-not-unplug screen with step n of m and the engine's name for it, one bar for the whole install, and time left. Ten minutes or more. |
 | 7. First start | First: unplug it from the computer (safe now) and give it power where it will live. Then: wait. | "Homie is installed. Now give it power", then the waiting screen: "Leave it plugged in until Homie appears", with a clock counting up and what to expect (a dark screen for a while, then "Pair this panel"). |
 | 8. Pair it | On a phone: switch on Bluetooth tethering, choose the name on the panel (it begins with Homie Panel), accept. | A drawing of the panel's own pairing screen, with Homie cupping an ear. |
@@ -557,9 +570,11 @@ that is so, and has one button for the way back.
 | The copy failed its check | The same: no install without a complete copy. |
 | The copy was stopped by hand | "Stop the copy" is there while it runs. Nothing was changed. Back to step 3. |
 | No folder was chosen, or the copy could not be saved there (a full disk, a folder that already holds a backup) | Stays on step 5 with the engine's own sentence, still connected, to pick another folder. |
-| The install could not start (a file missing from the hub's installer, say) | Nothing was written. Stays on step 6 to try again, or goes back to step 3 when the engine says the Car Thing must be replugged. |
+| The install could not start, and the engine says in so many words that nothing was written (`wrote: false`) | "Nothing was written." Stays on step 6 to try again, or goes back to step 3 when the engine says the Car Thing must be replugged. Any other failure during the install is taken as the next row. |
 | The engine says it has seen no complete copy (`no-backup`) | Back to step 5 for one. The engine keeps the rule on its side as well. |
-| The install stopped part-way | The Car Thing is half-written. The copy made earlier still stands, so the way on is step 3, step 4, then straight to step 6: no second copy. The USB mode screen says to plug in the same Car Thing and offers "Start again with a different one". If the engine gives devices an `id`, a different Car Thing is noticed and sent for its own copy. |
+| The install stopped part-way (any failure during the install that the engine does not mark `wrote: false`) | The Car Thing is half-written; the copy made earlier is safe and its folder is named. Back to step 3. What happens after step 4 depends on whether the engine can tell units apart (next two rows). |
+| A Car Thing is connected after a copy was made, and the engine confirms it is the same one | Straight to step 6: no second copy. |
+| A Car Thing is connected after a copy was made, and the engine says it is a different one, or cannot tell | Step 5 again for this one, with the earlier folder named and "keep it". If an install had been tried, also: the earlier copy is the one of that Car Thing as it was. |
 | The screen is still dark long after the first start | "It is still dark": replug and wait, then "Install again", which goes the same way as a stopped install. |
 | It still says Pair this panel | "It still says Pair this panel": tethering on, phone close by, choose the name again. |
 
@@ -595,7 +610,7 @@ calls than the flow uses, such as `checkBackup`). What the flow calls:
 | Call | What it does |
 | --- | --- |
 | `supported()` | `{ ok, reason }`. `reason` is `'insecure'`, `'no-webusb'`, `'no-files'` or `null`. |
-| `connect({ base, onStatus })` | Opens the browser's device chooser, so it is always called from a click. Resolves to a device `{ name, mode }`, `mode` being `'burn'` (ready), `'normal'` or `'unknown'`. A Car Thing fresh into USB mode is restarted first and the call rejects with `'reconnect'`: the flow shows "Pick it once more" and calls it again from that button. `onStatus` hears `'opening'`, `'starting'`, `'restarting'`, `'ready'`. An optional `id` on the device, the same for the same Car Thing, lets the flow notice a swap. |
+| `connect({ base, onStatus })` | Opens the browser's device chooser, so it is always called from a click. Resolves to a device `{ name, mode }`, `mode` being `'burn'` (ready), `'normal'` or `'unknown'`. A Car Thing fresh into USB mode is restarted first and the call rejects with `'reconnect'`: the flow shows "Pick it once more" and calls it again from that button. `onStatus` hears `'opening'`, `'starting'`, `'restarting'`, `'ready'`. An `id` on the device, the same for the same Car Thing and different for any other, is the only thing that lets an earlier copy stand for a device that has been reconnected; without one, every reconnect is copied again. |
 | `backup(device, { folder, onProgress, signal })` | Copies the stock firmware into `folder` and checks it. Resolves to `{ parts, bytes }`. Progress is `{ part, parts, done, total, phase }`, with `done` and `total` in bytes of the whole backup and `phase` `'read'` or `'check'`. "Stop the copy" aborts `signal`. |
 | `flash(device, { base, onProgress })` | Runs the installer's steps from `base`. Progress is `{ step, steps, label, done, total, stepDone, stepTotal }`, with `done` and `total` in bytes of the whole install and `label` a few plain words, shown as they are. |
 | `disconnect(device)` | Lets go of the device: after an install, after a failure, and when the flow is closed. |
@@ -635,9 +650,10 @@ the bottom that choose what happens next:
 | Switch | Values |
 | --- | --- |
 | Browser check (`support`) | `ok`, `insecure`, `no-webusb`, `no-files`, `no-installer`, or `real` to look at this browser as a real engine would |
-| Choosing it (`connect`) | `burn` (a Car Thing in USB mode), `normal`, `unknown`, `cancelled`, `busy`, `lost`. As with a real one, a Car Thing takes two picks (`twice: false` makes it one). |
+| Choosing it (`connect`) | `burn` (a Car Thing in USB mode), `other` (a different Car Thing from last time, in USB mode), `normal`, `unknown`, `cancelled`, `busy`, `lost`. As with a real one, a Car Thing takes two picks (`twice: false` makes it one). |
+| Tells one from another (`ids`) | `no` (a device has no `id`, as the real engine today) or `yes` (each pretend Car Thing has its own) |
 | The copy (`backup`) | `ok`, `lost` (the cable drops part-way), `verify` (fails its check), `busy` |
-| The install (`flash`) | `ok`, `lost`, `verify` |
+| The install (`flash`) | `ok`, `lost`, `verify`, `refused` (will not start, and says nothing was written) |
 | Each takes (`pace`) | `quick` (a few seconds), `demo` (under a minute), `real` (about eight minutes to copy and eleven to install) |
 
 Something set to go wrong goes wrong once and is then put back to working, so
