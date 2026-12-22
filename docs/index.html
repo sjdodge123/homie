@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Homie: music panels for your home, from old Car Things</title>
+<meta name="description" content="Homie turns discontinued Spotify Car Things into shared music control panels for a home, with a pixel-art robot who dances to what is playing. An open-source proof of concept that works in one home.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="./"><canvas id="brand-homie" width="40" height="40" aria-hidden="true"></canvas>Homie</a>
+    <nav aria-label="On this page">
+      <a href="#who">Who it is for</a>
+      <a href="#see">See it</a>
+      <a href="#how">How it works</a>
+      <a href="#stands">Where it stands</a>
+      <a href="#start">Get started</a>
+      <a href="guide/">Guide</a>
+      <a data-repo="" hidden>GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+<div class="hero">
+  <div class="wrap">
+    <div>
+      <p class="label">Open source · self-hosted · proof of concept</p>
+      <h1>Give an old Car Thing a new job: <em>the music panel for your home.</em></h1>
+      <p class="lead">Homie turns discontinued Spotify Car Things into shared music control panels. Put a few around the house and each one, and any phone, shows and controls the same live queue on your speakers. Homie is also the little pixel-art robot on the screen, who dances when the music plays.</p>
+      <div class="cta">
+        <a class="btn is-main" href="#start">Get started</a>
+        <a class="btn" href="#stands">Where it stands</a>
+      </div>
+    </div>
+    <div class="stage">
+      <div class="stage-row">
+        <canvas id="stage-homie" width="40" height="40" role="img" aria-label="Homie, a small pixel-art robot"></canvas>
+        <p class="bubble" id="stage-says" aria-live="polite">Homie is a small pixel-art robot. He dances when music plays, naps when it stops, and listens when you ask him for a song.</p>
+      </div>
+      <div class="moods" role="group" aria-label="Show Homie doing something">
+        <button type="button" data-mood="dance" aria-pressed="false">Dance</button>
+        <button type="button" data-mood="rock" aria-pressed="false">Rock</button>
+        <button type="button" data-mood="jazz" aria-pressed="false">Jazz</button>
+        <button type="button" data-mood="classical" aria-pressed="false">Classical</button>
+        <button type="button" data-mood="cheer" aria-pressed="false">A guest adds a song</button>
+        <button type="button" data-mood="listen" aria-pressed="false">Voice search</button>
+        <button type="button" data-mood="sleep" aria-pressed="false">Quiet</button>
+      </div>
+      <small>Drawn here by the same code that draws him on a panel. He is made of numbers, not image files.</small>
+    </div>
+  </div>
+</div>
+
+<div class="standing">
+  <div class="wrap">
+    <b>Where it stands</b>
+    <p>Homie is a proof of concept that works in one home. Setting it up takes a terminal, Docker and a Mac, and setting up a Car Thing from the browser does not work yet. <a href="#stands">The honest list is below.</a></p>
+  </div>
+</div>
+
+<section id="who" class="first">
+  <div class="wrap">
+    <p class="label">Who it is for</p>
+    <h2>For a home that already streams to its speakers</h2>
+    <p class="intro">Walk into a room, tune in to the speaker playing there from whatever screen is nearby, and join in. A Car Thing on the shelf, the TV, or the phone in a guest's pocket all show the same queue and the same Homie.</p>
+    <ul class="cards">
+      <li class="card">
+        <h3>You have a Car Thing in a drawer</h3>
+        <p>Spotify discontinued it. It is still a good little screen with a big knob, four buttons and microphones. Homie gives it Linux and a full-screen page, and only needs a power cable.</p>
+      </li>
+      <li class="card">
+        <h3>You run things at home</h3>
+        <p>The hub is a Docker container beside <a href="https://www.music-assistant.io/" rel="noopener">Music Assistant</a>, on a Linux server or NAS that is always on. It has been used with Chromecast speakers and speaker groups.</p>
+      </li>
+      <li class="card">
+        <h3>You are fine with a terminal, for now</h3>
+        <p>Today the panel firmware is built with Docker and put on a Car Thing with a script on a Mac. If you want a download-and-go installer, Homie is not there yet.</p>
+      </li>
+    </ul>
+  </div>
+</section>
+
+<section id="see">
+  <div class="wrap">
+    <p class="label">See it</p>
+    <h2>One queue, on every screen in the room</h2>
+    <p class="intro">Every screen tuned in to a speaker sees the same queue. When a guest adds a song, skips or turns it up, Homie reacts on all of them at the same moment, so people see that what they did landed.</p>
+
+    <div class="shots">
+      <figure class="shot is-6">
+        <img src="assets/img/panel-now-playing.png" width="800" height="480" alt="The panel's now playing screen: the song, a progress bar, play and skip buttons, the volume, and Homie dancing beside a speech bubble.">
+        <figcaption><b>The panel, now playing.</b> This is the Car Thing's 800 by 480 screen. The knob is the volume and pressing it pauses. The four buttons on top are now playing, up next, skip and search.</figcaption>
+      </figure>
+      <figure class="shot is-6">
+        <img src="assets/img/panel-up-next.png" width="800" height="480" alt="The panel's up next screen: a list of five songs, two marked with the name of the guest who added them.">
+        <figcaption><b>The panel, up next.</b> Go into the list and the knob scrolls it. Songs a guest added carry their name.</figcaption>
+      </figure>
+
+      <figure class="shot is-3 is-phone">
+        <img src="assets/img/phone.png" width="390" height="760" loading="lazy" alt="The phone page: Homie waving at the top, the song playing, play and volume buttons, and the up next list with a vote button on each song.">
+        <figcaption><b>A guest's phone.</b> No app: they open the hub's address, pick the speaker they are next to, and can add a song or vote one up.</figcaption>
+      </figure>
+      <figure class="shot is-9">
+        <img src="assets/img/board.png" width="1280" height="720" loading="lazy" alt="The board: the song playing in large type on the left, up next on the right, and Homie dancing along the bottom.">
+        <figcaption><b>The board, for a TV.</b> Now playing and up next, to be read from across the room. Open it in a TV's browser. Sending it to a Chromecast screen from the hub is written, but it has never yet been shown on one.</figcaption>
+      </figure>
+
+      <figure class="shot is-12">
+        <img src="assets/img/desktop.png" width="1280" height="760" loading="lazy" alt="The desktop page: speakers on the left with Homie underneath, the song playing in the middle, up next on the right and the controls along the bottom.">
+        <figcaption><b>A laptop or desktop.</b> Speakers, now playing, up next and search on one screen, with a mouse and a keyboard.</figcaption>
+      </figure>
+
+      <figure class="shot is-4">
+        <img src="assets/img/panel-pairing.png" width="800" height="480" loading="lazy" alt="The panel's pairing screen: Pair this panel, three numbered steps, and Homie cupping an ear.">
+        <figcaption><b>Pairing.</b> A panel with no Bluetooth bridge shows how to give it one.</figcaption>
+      </figure>
+      <figure class="shot is-4">
+        <img src="assets/img/panel-update-ready.png" width="800" height="480" loading="lazy" alt="The panel saying Update ready: press the knob to update, back leaves it for later.">
+        <figcaption><b>Update ready.</b> A panel offers a newer build from the hub on its own screen.</figcaption>
+      </figure>
+      <figure class="shot is-4">
+        <img src="assets/img/panel-updating.png" width="800" height="480" loading="lazy" alt="The panel updating, with an amber band across the top reading Updating, do not unplug.">
+        <figcaption><b>Updating.</b> The whole screen changes so nobody pulls the cable.</figcaption>
+      </figure>
+    </div>
+    <p class="note">About these pictures. The panel, phone, board and desktop are screenshots of Homie's own pages running on pretend music: every song, artist, speaker and guest in them is invented. The pairing and update screens are the page a panel's firmware carries, shown in a desktop browser at the panel's size with made-up status, not photographs of a Car Thing. Whether pairing through that screen and updating from the hub have been proven on a device is in <a href="#stands">where it stands</a>.</p>
+  </div>
+</section>
+
+<section id="how">
+  <div class="wrap">
+    <p class="label">How it works</p>
+    <h2>Four pieces, all in your house</h2>
+    <p class="intro">Homie itself runs entirely on your home network; the music comes from the services you sign Music Assistant in to. Screens never talk to each other: each one holds a single connection to the hub, and the hub owns every queue. That is how they stay in step.</p>
+
+    <div class="flow">
+      <div>
+        <h3>Panel</h3>
+        <p>A Car Thing running Linux, with a full-screen browser pointed at the hub. It has no Wi-Fi, so it only needs power.</p>
+        <span class="via">Bluetooth →</span>
+      </div>
+      <div>
+        <h3>Bridge</h3>
+        <p>Any always-on device with Bluetooth that passes a panel's traffic to the home network: a Linux box, or an Android phone with Bluetooth tethering.</p>
+        <span class="via">Home network →</span>
+      </div>
+      <div>
+        <h3>Hub</h3>
+        <p>A small server in a Docker container. It serves every screen's page, keeps each speaker's queue, and turns speech into a search.</p>
+        <span class="via">Music Assistant →</span>
+      </div>
+      <div>
+        <h3>Speakers</h3>
+        <p>Music Assistant plays the services you already use on the speakers you already have. Each speaker or group has its own queue.</p>
+      </div>
+    </div>
+    <p class="note">Phones, laptops and TVs skip the bridge. They are on the home network already, and open the hub's address in a browser.</p>
+
+    <ol class="steps">
+      <li><b>Tune in.</b> Any screen picks a speaker and from then on shows and controls that speaker's queue.</li>
+      <li><b>Turn the knob.</b> On a panel the knob is always the volume unless you have gone into a list on purpose. A panel is a screen someone can walk up to at a party and use with no instructions.</li>
+      <li><b>Hold to talk.</b> Hold the search button, say a song, and pick from what Homie heard. The speech is turned into text by a speech-to-text server you run yourself, and the music lowers while he listens.</li>
+      <li><b>Watch him react.</b> Homie dances in a style picked from the song's genre, with a default for anything unknown, and every kind of guest action has its own short animation.</li>
+    </ol>
+  </div>
+</section>
+
+<section id="stands">
+  <div class="wrap">
+    <p class="label is-amber">Where it stands</p>
+    <h2>A proof of concept that works in one home</h2>
+    <p class="intro">Homie has been built one proof at a time, in one house. This is what has been seen working there, what is written but not yet proven, and what is not ready. The project's README keeps the full checklist, with the same wording.</p>
+
+    <div class="cols">
+      <div class="col is-yes">
+        <h3>Seen working</h3>
+        <p class="sub">On real Car Things and real music, in one home.</p>
+        <ul>
+          <li>Linux on a Car Thing, showing Homie's panel, running from a wall charger with no computer attached.</li>
+          <li>The knob, the buttons, touch and the built-in microphones, all reaching the page.</li>
+          <li>Screens controlling real music through the hub and Music Assistant: volume, live radio and an ordinary song's track bar, confirmed on a Car Thing.</li>
+          <li>Voice search from a panel, with speech-to-text running locally.</li>
+          <li>Two panels on one hub.</li>
+          <li>A panel on the network over Bluetooth, through an Android phone and through an always-on Linux box at close range. The link starts by itself and comes back after a restart.</li>
+        </ul>
+      </div>
+      <div class="col is-part">
+        <h3>Written, not yet proven</h3>
+        <p class="sub">The code exists. The proof on real hardware does not.</p>
+        <ul>
+          <li>Pairing through the panel's own screen. The screen, the hold-to-pair button and closing by itself work on a Car Thing. A device actually pairing that way has not been seen there yet.</li>
+          <li>Panels updating themselves from the hub. The hub side runs live. The panel side has only run against stand-in tools.</li>
+          <li>The board on a Chromecast screen. The hub lists real screens, and has never yet shown the board on one.</li>
+          <li>Noticing music that another app started on a speaker. Proven with stand-ins only.</li>
+          <li>Sending a receiver's audio, such as a record player, to other speakers. Proven with test signals only.</li>
+        </ul>
+      </div>
+      <div class="col is-no">
+        <h3>Not ready</h3>
+        <p class="sub">Do not expect these to work today.</p>
+        <ul>
+          <li>Setting up a Car Thing from the browser. The guided steps on the desktop page are a rehearsal that touches no device, and the USB code behind them has only ever met a pretend Car Thing.</li>
+          <li>Any setup without a terminal. Firmware is built with Docker and flashed with a script written for a Mac. Each home builds its own, because the hub's address is built in.</li>
+          <li>Knowing how far a panel can sit from its bridge. That has not been measured.</li>
+          <li>A sign-in. The hub has none, so it belongs on a home network only.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="warn">
+      <h3>Before you flash a Car Thing</h3>
+      <p>Installing custom firmware can leave a device unusable. Only flash one you are willing to lose.</p>
+      <p>The flashing script copies the stock firmware off first and will not write anything until that copy is finished. But the copy made by today's tools does not include one area of the Car Thing's storage, called "reserved", that installing Homie overwrites. What that area holds on a given unit is not known, and putting a Car Thing back to stock has not been proven, so a return to the stock firmware is not guaranteed.</p>
+    </div>
+
+    <div class="shots">
+      <figure class="shot is-8">
+        <img src="assets/img/setup-rehearsal.png" width="1280" height="760" loading="lazy" alt="The Add a Car Thing screen on the desktop page, marked Rehearsal: no Car Thing is touched and nothing is saved.">
+        <figcaption><b>Where setup is heading.</b> The desktop page has a guided "Add a Car Thing" flow: back up, install, first start, pair. Today it is a rehearsal and says so on every screen.</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="start">
+  <div class="wrap">
+    <p class="label">Get started</p>
+    <h2>Try it with no hardware, then decide</h2>
+    <p class="intro">The demo needs no hub, no speakers and no Car Thing. It runs the real pages on pretend music in your browser.</p>
+
+    <ul class="cards">
+      <li class="card">
+        <h3>1. Try the demo</h3>
+        <p id="demo-live" hidden>The panel, a guest's phone and the board, side by side, with buttons for every guest action.<br><a class="btn is-main" href="demo/index.html">Open the demo</a></p>
+        <p data-without-demo>Get the code, then open <code>ui/index.html</code> in a browser, or serve the folder:</p>
+<pre data-without-demo><code>cd ui
+python3 -m http.server 8377 --bind 127.0.0.1</code></pre>
+        <p data-without-demo>and visit <code>http://127.0.0.1:8377/</code>.</p>
+        <a class="btn" href="guide/?p=demo">More ways to try it</a>
+      </li>
+      <li class="card">
+        <h3>2. Read the setup guide</h3>
+        <p>What you need, starting Music Assistant and the hub with Docker, preparing a Car Thing, pairing it to a bridge, and updating it later. Each step says whether it is proven.</p>
+        <a class="btn is-main" href="guide/">Open the guide</a>
+      </li>
+      <li class="card">
+        <h3>3. Get the code</h3>
+        <p>Everything is in one repository: the hub, the pages, the panel firmware and the scripts. Apache License 2.0.</p>
+        <p data-without-repo>The repository's address will be linked here when it is published.</p>
+        <a class="btn" data-repo="" hidden>Homie on GitHub</a>
+      </li>
+    </ul>
+
+    <ol class="steps">
+      <li><b>Start the hub.</b> Music Assistant and the hub come up together with Docker Compose on a Linux server or NAS.</li>
+      <li><b>Open it.</b> The hub's address gives a phone the remote and a laptop the desktop page. You can stop here and have a shared queue with no Car Thing at all.</li>
+      <li><b>Prepare a Car Thing.</b> Build the firmware with your hub's address in it, then back up and flash the Car Thing over USB from a Mac.</li>
+      <li><b>Pair it to a bridge,</b> give it power where it will live, and it finds the hub by itself.</li>
+    </ol>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Homie is an independent open-source project, licensed under the Apache License 2.0. It is not affiliated with, endorsed by or supported by Spotify. "Car Thing" is used here only to name the hardware it runs on.</p>
+    <p>Homie builds on years of community work on the Car Thing, above all nixos-superbird by Joey Eamigh and Thing Labs, and sits in front of Music Assistant. <a data-repo="/blob/{branch}/CREDITS.md" hidden>Full credits</a></p>
+    <p>This site is plain files. It sets no cookies, counts no visits and loads nothing from anywhere else.</p>
+  </div>
+</footer>
+
+<script src="assets/site-config.js"></script>
+<script src="assets/homie/sprites.js"></script>
+<script src="assets/homie/characters.js"></script>
+<script src="assets/site.js"></script>
+</body>
+</html>
