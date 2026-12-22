@@ -55,7 +55,13 @@
      panel's Bluetooth link service keeps up to date.
 
      It is also where a firmware update is offered and followed, from
-     update.json, which the panel's update service keeps up to date. -->
+     update.json, which the panel's update service keeps up to date.
+
+     And it is where the panel learns which panel it is: panel.json holds an
+     id worked out from the hardware at start-up (panel/identity.sh). This
+     page is on the panel's own address and the hub's pages are on the hub's,
+     so nothing kept in the browser crosses over: the id goes in the address
+     this page sends the browser to. -->
 <div id="guard">UPDATING &middot; DO NOT UNPLUG</div>
 <div id="working"><i></i></div>
 <div id="wrap">
@@ -96,6 +102,9 @@
   var stayUntil = 0;      // do not leave for the hub before this time
   var update = null;      // the last word from the update service
   var stillLooking = '';  // the hint for a hub that is slow to answer
+  var panelId = '';       // which panel this is, once panel.json has said
+  var idAsked = 0;        // how many times panel.json has been asked for
+  var ID_TRIES = 5;       // then go to the hub without one, as older panels do
 
   function el(id) { return document.getElementById(id); }
 
@@ -119,8 +128,26 @@
   pose('idle');
 
   function panelAddress() {
-    return hub + '/panel.html?label=' + encodeURIComponent(label);
+    return hub + '/panel.html?label=' + encodeURIComponent(label) +
+      (panelId ? '&panel=' + encodeURIComponent(panelId) : '');
   }
+
+  // Which panel this is. Asked for on each look at the link until it is
+  // known: the service that writes it may start a moment after the screen.
+  function readId() {
+    if (panelId || idAsked >= ID_TRIES) return Promise.resolve();
+    idAsked++;
+    return fetch('panel.json', { cache: 'no-store' }).then(function (res) {
+      return res.ok ? res.json() : null;
+    }).catch(function () { return null; }).then(function (word) {
+      var id = word && typeof word.id === 'string' ? word.id : '';
+      if (/^[A-Za-z0-9_-]{8,64}$/.test(id)) panelId = id;
+      // The file is there and names nobody: asking again would not help.
+      else if (word && typeof word === 'object') idAsked = ID_TRIES;
+    });
+  }
+  // The id is known, or has been asked for often enough to stop waiting.
+  function idSettled() { return !!panelId || idAsked >= ID_TRIES; }
 
   function tryDemo() {
     if (gone) return;
@@ -242,6 +269,9 @@
     }).then(function (word) {
       if (gone) return;
       update = word && typeof word === 'object' ? word : null;
+      return readId();
+    }).then(function () {
+      if (gone) return;
       show();
       // The hub is only looked for once the link's state is known, so a
       // panel that is pairing does not leave for the hub before it can say so.
@@ -253,11 +283,16 @@
 
   // ---- Looking for the hub ----------------------------------------------
 
+  // While pairing is open the screen stays put, even with the hub in reach
+  // through a bridge the panel already has. So does the moment after it, and
+  // the first few seconds while the panel finds out which panel it is.
+  function mustStay() {
+    return pairingOpen() || updating() || Date.now() < stayUntil || !idSettled();
+  }
+
   function look() {
     if (gone) return;
-    // While pairing is open the screen stays put, even with the hub in reach
-    // through a bridge the panel already has. So does the moment after it.
-    if (pairingOpen() || updating() || Date.now() < stayUntil) { setTimeout(look, 1000); return; }
+    if (mustStay()) { setTimeout(look, 1000); return; }
     // The hub is on another address, so its answer cannot be read from here.
     // A request that completes at all means it is reachable, which is enough.
     // Give up on a request that gets no answer. A bridge that has just come
@@ -268,7 +303,7 @@
       clearTimeout(timer);
       if (gone) return;
       // Pairing opened while this was in flight: stay, and look again later.
-      if (pairingOpen() || updating() || Date.now() < stayUntil) { setTimeout(look, 1000); return; }
+      if (mustStay()) { setTimeout(look, 1000); return; }
       gone = true;
       document.body.classList.remove('pairing');
       el('line').textContent = 'Found it.';

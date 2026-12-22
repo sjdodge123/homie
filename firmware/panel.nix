@@ -41,6 +41,9 @@ let
     # What the Bluetooth link is doing, kept up to date by homie-bt-link. The
     # waiting page reads it to know when to show the pairing screen.
     ln -s /run/homie/bt.json $out/bt.json
+    # Which panel this is, written once at start-up by homie-identity. The
+    # waiting page hands it to the hub's page, so the hub can name the panel.
+    ln -s /run/homie/panel.json $out/panel.json
   '';
 
   # With a hub to find, start on the waiting page, which hands over to the
@@ -127,6 +130,14 @@ let
 
   updater = pkgs.writeShellScript "homie-update" (builtins.readFile ./panel/update.sh);
 
+  identity = pkgs.writeShellScript "homie-identity" (builtins.readFile ./panel/identity.sh);
+
+  # The same as a command, to see over SSH which panel this is to the hub:
+  # homie-identity print
+  identityCommand = pkgs.writeShellScriptBin "homie-identity" ''
+    exec ${identity} "$@"
+  '';
+
   # Starts the screen again. The browser comes back on the panel's own
   # waiting page, which is where pairing and updates are shown.
   showWaitingPage = "systemctl restart weston-tty1.service";
@@ -173,7 +184,11 @@ in
       type = lib.types.str;
       default = "Panel";
       example = "Kitchen panel";
-      description = "What this panel calls itself to the hub.";
+      description = ''
+        What this panel calls itself to a hub that does not keep names for
+        panels. A hub that does gives each panel a name of its own, which can
+        be changed from the hub's pages, and this is not shown.
+      '';
     };
 
     updateKeys = lib.mkOption {
@@ -306,6 +321,34 @@ in
       };
     };
 
+    # ---- Which panel this is ----------------------------------------------
+
+    # Every panel runs the same image, so the hub tells them apart by an id
+    # worked out from the serial number the hardware carries. See
+    # panel/identity.sh.
+    systemd.services.homie-identity = {
+      description = "Homie panel identity";
+      wantedBy = [ "multi-user.target" ];
+      # The screen starts on the waiting page, which reads the id. The page
+      # waits a little for it, so this order is a help, not a need.
+      before = [ "weston-tty1.service" ];
+      path = with pkgs; [
+        bash
+        coreutils
+        gawk
+      ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${identity}";
+        RemainAfterExit = true;
+        # /run/homie is shared with the link and update services.
+        RuntimeDirectory = "homie";
+        RuntimeDirectoryPreserve = true;
+        # /var/lib/homie, where an id is kept when the hardware gives none.
+        StateDirectory = "homie";
+      };
+    };
+
     # ---- Updates ----------------------------------------------------------
 
     # Builds published to the hub are signed; these are the keys trusted.
@@ -361,6 +404,7 @@ in
       pkgs.alsa-utils
       pkgs.evtest
       updaterCommand
+      identityCommand
     ];
   };
 }
