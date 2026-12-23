@@ -173,6 +173,10 @@
     flashing: { line: "Installing. Don't unplug it, and keep this page open.", loop: ['think', 'think'] },
     flashSlow: { line: "Still installing. The big part takes a while. Don't unplug it.", loop: ['think', 'think'] },
     flashFailed: { line: 'It stopped part-way. Your copy is safe, and we can go again.', once: ['oops', 'oops'], loop: ['idle/ponder', 'idle'] },
+    gone: { line: "There's nothing on this one I can copy. If an install on it stopped, I can still finish it.", loop: ['idle/magnifier', 'think'] },
+    stuck: { line: "I can't tell what is on this one, so I'm not writing to it.", once: ['oops', 'oops'], loop: ['idle/ponder', 'idle'] },
+    flashUnsure: { line: 'It stopped before I saw anything being written. Your copy is safe.', once: ['oops', 'oops'], loop: ['idle/ponder', 'idle'] },
+    flashHeld: { line: "It couldn't carry on this time. Your copy is safe, and what was written is still there.", once: ['oops', 'oops'], loop: ['idle/ponder', 'idle'] },
     flashNotStarted: { line: "It didn't start, so nothing was written. Your copy is safe.", once: ['oops', 'oops'], loop: ['idle/ponder', 'idle'] },
     installed: { line: "Homie is on it. It's safe to unplug from the computer now.", once: ['react/added-confetti', 'cheer'], loop: ['idle/stand', 'idle'] },
     boot: { line: "It's starting for the first time. Leave it plugged in. I'll wait with you.", loop: ['idle/check-watch', 'warm'] },
@@ -371,13 +375,15 @@
         backup: null,     // the copy finished in this run: { parts, bytes, where, unit, resumed, tried }.
                           // tried: an install has begun writing since it was made
         session: false,   // that copy was made over the connection that is open now
-        earlier: null,    // a copy that turned out to be of a different Car Thing: { where }
+        earlier: null,    // the engine said the Car Thing on the cable now is not the one this copy is of: { where }
+        others: [],       // folders of copies made on this page that were set aside that way, to keep naming them
         resume: null,     // a copy the cable dropped out of: { handle, where }
         where: '',        // the folder the current backup is going to
         installer: null,  // { name, version } once the hub's installer has been seen
         busy: '',         // 'backup' | 'flash' while one is running
         stopping: false,  // the person pressed Stop during a backup
-        wrote: false,     // an install that failed had begun writing
+        wrote: false,     // an install that failed had begun writing: the engine said so, or this page saw it
+        untouched: false, // it failed, and it is known that nothing was written
         join: '',         // connecting: '' | 'choosing' (the browser's list is open) | 'restarting' | 'again'
         picks: 0,         // how many times it has been picked in this go at connecting
         joinError: null,  // what went wrong finding it again on the plug-it-back-in card: { code, detail }
@@ -536,12 +542,43 @@
     }
     /* A copy made earlier in this run turned out to be of another Car Thing. */
     function keepEarlier() {
-      if (!st.earlier || !st.earlier.where) return [];
-      return [notice('Keep the earlier folder too: ' + st.earlier.where + '. It is the copy of the other Car Thing.')];
+      var folders = st.others.slice();
+      if (st.earlier && st.earlier.where && folders.indexOf(st.earlier.where) < 0) folders.push(st.earlier.where);
+      return folders.map(function (where) { return notice('Keep this earlier folder too: ' + where + '. It is a copy of a Car Thing, made on this page.'); });
     }
     /* Said on both running screens: there is nothing on the Car Thing to look at. */
     function darkScreen() {
       return notice('The Car Thing\u2019s own screen stays dark while this happens. That is normal. This page is the only place that shows how it is going.');
+    }
+    /* What the engine says is on the Car Thing it has just refused:
+         'stock'     its own software, as it left the factory. Said only when
+                     the engine saw that
+         'ours'      this installer's layout: an install was begun on it, or
+                     finished
+         'unplaced'  neither its own layout nor this installer's (no
+                     table, a damaged one, other firmware, another build):
+                     the browser has no way on for it. From backup() it can
+                     also mean only that the hub could not be asked
+         ''          it did not say
+       The screens say what is on a Car Thing only from this. */
+    function unitSays(err) {
+      if (!err) return '';
+      if (err.otherUnit === true) return 'stock';
+      // unmatched: flash() found no Car Thing's own software where it is
+      // kept. begun: backup() knows this browser began an install on it.
+      if (err.unmatched === true || err.begun === true) return 'ours';
+      if (err.unplaced === true) return 'unplaced';
+      return '';
+    }
+    /* The way out for a Car Thing the browser will not write to. */
+    function manualWay() {
+      return para(['The manual installer can still do it. It is ', el('code', null, 'scripts/flash-panel.sh'), ' in Homie\u2019s repository, run from a terminal on a Mac with the Car Thing plugged in, and Homie\u2019s setup guide describes it under \u201cPrepare a Car Thing\u201d. It writes without looking at what is on the Car Thing first, so be sure it is the right one.']);
+    }
+    /* After an install that did not get going. "Nothing was written" is
+       said only when that is known. */
+    function unwritten() {
+      return st.untouched ? 'Nothing was written to the Car Thing.'
+        : 'Homie did not see anything being written to the Car Thing. If it does not start up as usual afterwards, install again: the copy of its own software is safe.';
     }
     /* For anyone plugging it in a second time. */
     function bandTip() {
@@ -846,6 +883,20 @@
       restarting: 'It is restarting. This takes a few seconds\u2026',
       ready: 'Ready.'
     };
+    /* A new connection may be to another Car Thing. Nothing the engine said
+       about the last one is carried over to it: not that a re-flash was
+       agreed, not that it "still has its own software", and (from the
+       connect screen, where any Car Thing may be next) not the stand-in for
+       one being finished with no copy. */
+    function leftovers(here) {
+      st.retryReflash = false;
+      if (st.earlier) {
+        if (st.earlier.where && st.others.indexOf(st.earlier.where) < 0) st.others.push(st.earlier.where);
+        st.earlier = null;
+      }
+      if (here === 'connect' && st.backup && st.backup.none) st.backup = null;
+    }
+
     /* One button finds the Car Thing, on the connect screen and on the
        plug-it-back-in card. Its words follow st.join; nothing else on the
        screen moves while they change. */
@@ -940,13 +991,15 @@
           return;
         }
         st.device = device;
+        leftovers(here);
         // Back on the cable in the middle of a copy: carry on with no
         // further press.
         if (here === 'backup') { backup(true); return; }
         // The same for an install: after a reload the copy's folder is read
-        // again first; otherwise straight on, as a re-flash (the Car Thing is
-        // part-written, and the card asked for that same one).
-        if (here === 'flash') { if (st.restore) verifyStored(); else flash(true); return; }
+        // again first; otherwise straight on. Not as a re-flash: the engine
+        // looks at the Car Thing first, and only if it has nothing left to
+        // match is the person asked whether it is the same one.
+        if (here === 'flash') { if (st.restore) verifyStored(); else flash(); return; }
         if (st.resume) { go('backup', 'found'); return; }
         // A copy was finished earlier in this run. Whether it is of this
         // Car Thing is the engine's to settle, at the install step, before
@@ -1165,6 +1218,22 @@
             callBack('Homie needs you: plug the Car Thing back in', 'The copy is safe so far. It carries on once the Car Thing is plugged back in.');
             go('backup', 'replug', 'lost', (err && err.detail) || '');
           }
+          else if (unitSays(err) === 'unplaced') {
+            // Not a Car Thing's own layout, and backup() could not say it
+            // is this installer's (the hub may only have been out of
+            // reach). Not the end: flash(), asked plainly, settles which.
+            forgetCopy();
+            if (!st.device) backToUsb(''); else go('backup', 'gone', 'unsure', message);
+          }
+          else if (unitSays(err) === 'ours') {
+            // The engine will not take a copy of what is on it: it found an
+            // installer's layout there (unmatched), or this browser began an
+            // install on it (begun). Not a dead end: an install on it can be
+            // finished, and the engine looks again before it writes.
+            forgetCopy();
+            if (!st.device) backToUsb('');
+            else go('backup', 'gone', err && err.begun === true ? 'begun' : '', message);
+          }
           else if (!replug && st.device) {
             // Whoever is using that folder still needs what is remembered about it.
             forgetCopy(folderBusy);
@@ -1228,6 +1297,56 @@
         }
       }, function () { if (st === asked) go('need', '', 'no-permission'); });
     }
+    /* A Car Thing an install was begun on, and no record of it on this page:
+       the person points at the folder that holds the copy made of it before.
+       The engine reads all of it, looks at the Car Thing, and only then,
+       and only on the person's yes, carries on. */
+    function pointAtCopy() {
+      if (st.busy || !st.device) return;
+      var asked = st;
+      var chosen;
+      if (pretend) {
+        // The pretend engine's folders: the one that is of the Car Thing on
+        // the cable if there is one, else something that will not check out.
+        var have = flasher.folders ? flasher.folders() : [];
+        var on = flasher.desk ? flasher.desk().onCable.unit : '';
+        var mine = have.filter(function (f) { return f.unit === on; })[0] || have[have.length - 1];
+        var name = mine ? mine.name : 'a-folder-with-no-copy-in-it';
+        chosen = Promise.resolve({ handle: { pretend: true, name: name }, where: 'a pretend folder called ' + name });
+      } else {
+        chosen = window.showDirectoryPicker({ id: 'homie-backup', mode: 'read', startIn: 'documents' }).then(function (dir) {
+          return { handle: dir, where: dir.name };
+        });
+      }
+      chosen.then(function (folder) {
+        if (st !== asked || !st.device) return;
+        st.restore = { kind: 'install', handle: folder.handle, where: folder.where, info: {}, pointed: true };
+        st.where = folder.where;
+        verifyStored();
+      }, function () { /* the chooser was closed: nothing happened */ });
+    }
+    /* Finishing an install on a Car Thing whose copy is not on this page.
+       The engine allows it only for one it finds no Car Thing's own
+       software on, so nothing of its own is lost by it. A copy of some other
+       Car Thing made on this page is not passed off as this one's. */
+    function finishWithoutCopy(answered) {
+      if (!st.device) return;
+      // A copy of some Car Thing made on this page stays named; it is not
+      // this one's.
+      if (st.backup && !st.backup.none && st.backup.where && st.others.indexOf(st.backup.where) < 0) st.others.push(st.backup.where);
+      st.backup = { parts: 0, bytes: 0, where: '', unit: '', resumed: 0, tried: true, losts: 0, recovered: 0, none: true };
+      st.session = false;
+      // The question is asked only on flash()'s own answer about the Car
+      // Thing that is on the cable now. From the screen that is showing
+      // that answer, it is asked at once; from anywhere else the engine is
+      // asked first, plainly, and nothing is written by that.
+      if (answered === true) go('flash', 'ask'); else flash();
+    }
+    /* "The copy of its own software is safe in ..." where there is one. */
+    function copyLine() {
+      var b = st.backup;
+      return b && !b.none && b.where ? 'The copy of its own software is safe in ' + b.where + '.' : 'There is no copy of its own software on this page.';
+    }
     function dropStored() {
       st.unfinished = null;
       st.restore = null;
@@ -1256,13 +1375,15 @@
         var info = rec.info || {};
         st.backup = {
           parts: (r && r.parts) || info.parts || 0, bytes: (r && r.bytes) || info.bytes || 0, where: rec.where, unit: (r && r.unit) || info.unit || '',
-          resumed: 0, tried: rec.kind === 'install', losts: info.losts || 0, recovered: info.recovered || 0, handle: rec.handle
+          resumed: 0, tried: rec.kind === 'install', losts: info.losts || 0, recovered: info.recovered || 0, handle: rec.handle,
+          pointed: !!rec.pointed   // the person chose this folder as the copy of the Car Thing on the cable
         };
         st.session = false;
         st.restore = null;
-        // An install that was under way goes straight on; a copy that was
-        // only finished waits for Install to be pressed.
-        if (rec.kind === 'install') flash(true); else go('flash', 'found');
+        // An install that was under way goes straight on (the engine looks
+        // at the Car Thing, and the person is asked before any re-flash); a
+        // copy that was only finished waits for Install to be pressed.
+        if (rec.kind === 'install') flash(); else go('flash', 'found');
       }, function (err) {
         if (st !== asked || st.phase !== 'checking') return;
         go('flash', 'nocopy', (err && err.code) || 'failed', (err && err.message) || '');
@@ -1324,7 +1445,7 @@
       if (st.busy || !st.device || !st.backup) return;
       var asked = st;
       var reflash = again === true;
-      var sawWriting = false, sawMatching = false;
+      var sawStep = false, sawBytes = false, sawMatching = false;
       // An install had already begun on it: whatever happens now, it is part-written.
       var already = !!st.backup.tried;
       // Asked for after a finished install that would not start. It stands
@@ -1365,22 +1486,32 @@
               // whether this is the Car Thing that was copied.
               sawMatching = true;
               setText(band, 'CHECKING \u00b7 DO NOT UNPLUG');
-              var mm = createMeterOnce(g.stepDone, g.stepTotal);
+              // The bytes of that one reading: as stepDone and stepTotal, or
+              // (the reading that recognises the Car Thing) as done and total.
+              var mm = g.stepTotal ? createMeterOnce(g.stepDone, g.stepTotal) : createMeterOnce(g.done, g.total);
               showProgress(mm, g.label || 'Checking this is the Car Thing that was copied', 'Nothing is written until this is settled.');
               return;
             }
-            if (!sawWriting) {
-              sawWriting = true;
-              if (st.backup) st.backup.tried = true;   // from here on it may no longer be as it was
-              st.fromStart = false;   // it is being written in full now; a later try carries on
+            // The first step is announced before anything is written: the
+            // words change, and nothing is concluded from it.
+            if (!sawStep) {
+              sawStep = true;
               setText(band, 'INSTALLING \u00b7 DO NOT UNPLUG');
               meter = createMeter();
-              rememberInstall('install');
             }
-            // How far it has got, for the plug-it-back-in card and a later page load.
+            // Bytes have gone across. Only now is an install remembered, so
+            // that a reload in the middle of one can find its way back.
             var before = st.flashSaved ? st.flashSaved.step : 0;
-            st.flashSaved = { done: g.done || 0, total: g.total || 0, step: g.step };
-            if (g.step !== before) rememberInstall('install');
+            if (g.done > 0) {
+              if (!sawBytes) {
+                sawBytes = true;
+                if (st.backup) st.backup.tried = true;
+                st.fromStart = false;   // it is being written in full now; a later try carries on
+                rememberInstall('install');
+              }
+              st.flashSaved = { done: g.done || 0, total: g.total || 0, step: g.step };
+              if (g.step !== before) rememberInstall('install');
+            }
             var m = meter.feed(g.done || 0, g.total || 0);
             var line = 'Step ' + g.step + ' of ' + g.steps + (g.label ? ': ' + g.label : '');
             var sub = g.total ? size(g.done) + ' of ' + size(g.total) : '';
@@ -1415,14 +1546,31 @@
         var message = (err && err.message) || '';
         var mustReplug = !!(err && err.replug) || code === 'lost';
 
+        // Neither a Car Thing's own layout nor this installer's.
+        // Nothing was written, and the browser has no way on. The copy, if there is one, is kept: nothing is known
+        // against it.
+        if (unitSays(err) === 'unplaced') {
+          st.wrote = false;
+          if (mustReplug || !st.device) forgetDevice();
+          go('flash', 'stuck', '', message);
+          return;
+        }
+        // An install was begun on it and it still shows a Car Thing's own
+        // layout: only its own earlier copy opens the way.
+        if (code === 'no-backup' && err && err.begun === true) {
+          st.wrote = err.wrote === true;
+          if (st.backup && st.backup.none) st.backup = null;
+          if (mustReplug || !st.device) backToUsb(''); else go('backup', 'gone', 'begun', message);
+          return;
+        }
         // The engine would not write: no copy of this Car Thing is at hand.
         // Nothing was written, whichever of these it is.
         if (code === 'no-backup') {
-          st.wrote = false;
+          st.wrote = !!err && err.wrote === true;
           if (err.otherUnit) {
             // A different Car Thing, with its own software still on it. The
             // copy made earlier belongs to the other one; this one gets its own.
-            st.earlier = { where: st.backup ? st.backup.where : '' };
+            if (st.backup && !st.backup.none && st.backup.where) st.earlier = { where: st.backup.where };
             st.backup = null;
             if (mustReplug || !st.device) backToUsb('other-unit');
             else go('backup', 'ready', 'other-unit');
@@ -1432,7 +1580,11 @@
             // it is, and "cannot tell" is "not the same" unless the person,
             // having just had an install stop on this page, says it is that one.
             if (mustReplug || !st.device) backToUsb('');
-            else go('flash', st.backup && st.backup.tried ? 'ask' : 'unmatched', '', message);
+            else {
+              // A question for somebody who may have walked away.
+              if (st.backup && st.backup.tried) chime('call');
+              go('flash', st.backup && st.backup.tried ? 'ask' : 'unmatched', '', message);
+            }
           } else {
             st.backup = null;
             if (mustReplug || !st.device) backToUsb('no-backup');
@@ -1441,13 +1593,24 @@
           return;
         }
 
-        // Anything that goes wrong once writing may have begun is taken to
-        // have left the Car Thing half-written, unless the engine says in so
-        // many words that it had not (wrote: false), or had only got as far
-        // as its check of which Car Thing this is. Being wrong the other way
-        // would tell someone a half-written Car Thing was untouched.
-        var onlyMatching = sawMatching && !sawWriting;
-        st.wrote = already || (err && err.wrote === true ? true : !((err && err.wrote === false) || onlyMatching));
+        // Part-written is said on evidence only: the engine saying so
+        // (wrote: true), writing this page itself saw, or an earlier try
+        // that had one of those. A failure with neither is not called
+        // part-written, and is not called untouched either unless the
+        // engine says that (wrote: false) or it had only got as far as
+        // checking which Car Thing this is.
+        var onlyMatching = sawMatching && !sawStep;
+        // The engine says which, on every failure: wrote true if the Car
+        // Thing was changed, false if it is as it was. That is all the page
+        // goes by: not the step it had reached (the first step is announced
+        // before anything is written), and not its memory of earlier tries.
+        // Only an engine that does not say is followed on bytes this page
+        // saw go across.
+        var said = !!err && typeof err.wrote === 'boolean';
+        st.wrote = said ? err.wrote === true : (already || sawBytes);
+        st.untouched = !st.wrote && (said || onlyMatching);
+        // A record of an install is kept only for one that was changed.
+        if (!st.wrote && st.backup && st.backup.handle && !st.backup.tried) rememberInstall('ready');
         st.stalled = false;
         st.flashChecking = false;
         if (st.wrote && st.backup) st.backup.tried = true;
@@ -1455,7 +1618,7 @@
         // leaves things as they were: with the engine not asking for a
         // replug, the Car Thing is still there to try again on, even if an
         // earlier try left it part-written.
-        var replug = (st.wrote && sawWriting) || mustReplug;
+        var replug = (st.wrote && sawBytes) || mustReplug;
         if (!replug && st.device) {
           st.retryReflash = reflash;   // the same kind of try again
           go('flash', 'ready', code, message);
@@ -1600,6 +1763,8 @@
         // Why we are here again, when something stopped.
         if (st.resume) {
           body.push(notice('Plug the same Car Thing back in. The copy carries on from where it stopped, in the same folder (' + st.resume.where + '), keeping the parts already checked.', 'warn'));
+        } else if (st.backup && st.backup.none) {
+          body.push(notice('Plug in the same Car Thing as before. Before anything is written Homie looks at it again.', 'warn'));
         } else if (st.backup) {
           var lead = st.reason === 'boot' ? 'To install again, put the Car Thing back in USB mode. ' : '';
           var same = notice(lead + 'Plug in the same Car Thing as before. Its copy is saved in ' + st.backup.where + ', and before anything is written Homie checks that the Car Thing plugged in is the one that copy came from. A different Car Thing is never written to on the strength of it: it gets its own copy first.', 'warn');
@@ -1825,6 +1990,37 @@
             guide: 'changed'
           };
         }
+        // Its own software is gone, so there is nothing to copy. Not the end
+        // of the road for one an install was started on.
+        if (st.phase === 'gone') {
+          return {
+            title: 'There is nothing on this Car Thing that can be copied',
+            body: [
+              // What is known is what the engine said, and no more.
+              notice(st.reason === 'begun'
+                ? 'An install on this Car Thing was begun from this browser and did not finish, so what is on it now is no longer all its own software. Nothing has been changed now.'
+                : st.reason === 'unsure'
+                  ? 'Homie looked at this Car Thing and did not find a Car Thing\u2019s own layout on it. Nothing has been changed now.'
+                  : 'Homie looked at this Car Thing and found the layout this Homie\u2019s installer writes, not a Car Thing\u2019s own: an install has been started on it, or finished. Nothing has been changed now.', 'warn'),
+            ].concat(st.reason === 'begun' ? [
+              // Begun on, and still showing a Car Thing's own layout: only
+              // the copy made before that install opens the way.
+              para('Homie can finish that install once it has been shown the copy that was made of this Car Thing before it. Homie reads the copy and checks it against the Car Thing.'),
+              para('If you no longer have that copy, the browser cannot finish this one.', 'hw-quiet'),
+              manualWay()
+            ] : [
+              para('If an install on it was started and did not finish, Homie can finish it: it looks at the Car Thing again first and asks before it writes.'),
+              para('If you still have the copy that was made of it before that install, keep it. It is the only way to put this Car Thing back as it left the factory. You can show Homie where it is.'),
+              para('If it already runs Homie, it needs nothing from here: a panel updates itself from the hub. Unplug it and give it power.', 'hw-quiet')
+            ]),
+            actions: st.reason === 'begun'
+              ? [button('Show Homie the copy you made before', pointAtCopy, 'main'), button('Start again with a different one', startOver)]
+              : [button('An install on it did not finish. Go on', function () { finishWithoutCopy(); }, 'main'),
+                button('Show Homie its copy first', pointAtCopy),
+                button('Start again with a different one', startOver)],
+            guide: 'gone'
+          };
+        }
         if (st.phase === 'failed') {
           var why = st.reason === 'stopped' ? 'You stopped the copy.'
             : st.reason === 'lost' ? 'The Car Thing dropped off the cable part-way through.'
@@ -1873,7 +2069,10 @@
         var first = [para('Connected to ' + name + '. Before anything is changed, Homie copies everything that is on it onto this computer: a few gigabytes.'),
           para('On most Car Things that takes 7 to 10 minutes. If the connection hiccups, Homie switches to a slower, careful way and carries on. A Car Thing whose connection will not stay up can take 40 minutes and may need plugging in again part-way. Homie keeps what it has already copied each time.'),
           para('You choose a folder once, such as Documents, and Homie makes a new folder inside it for this Car Thing.'),
-          para('The browser may ask to show notifications. Say yes and Homie can call you back if the Car Thing needs you, and tell you when the copy is done.', 'hw-quiet')];
+          para('The browser may ask to show notifications. Say yes and Homie can call you back if the Car Thing needs you, and tell you when the copy is done.', 'hw-quiet'),
+          // The engine knows an install was begun on it only from this
+          // browser's own notes, or once an installer's layout is on it.
+          para('If an install on this Car Thing was ever started from another computer or browser and stopped early, the copy made now is of it as it is today, not as it left the factory. Keep the copy made before that install as well.', 'hw-quiet')];
         // A browser on Windows cannot reset a USB device, which is the
         // engine's stronger way of rousing one that has stopped.
         if (onWindows()) first.splice(2, 0, para('On Windows a connection that stops usually cannot be got back without you, so expect to be asked to plug the Car Thing in again each time it happens.'));
@@ -1885,6 +2084,8 @@
         if (st.earlier) {
           first.unshift(notice('This is a different Car Thing from the one copied before, and its own software is still on it, so nothing was written. It gets its own copy first.' +
             (st.earlier.where ? ' The earlier copy, in ' + st.earlier.where + ', belongs to the other one: keep it.' : ''), 'warn'));
+        } else if (st.reason === 'other-unit') {
+          first.unshift(notice('This Car Thing still has its own software on it, so nothing was written. It gets a copy first.', 'warn'));
         }
         first.push(notice('Keep the copy. It is the only way to put this Car Thing back as it was.'));
         return {
@@ -1933,8 +2134,8 @@
             card.push(notice((dropped
               ? 'The connection stopped while Homie was being installed, and Homie could not get it back without you. '
               : 'An install on a Car Thing was under way when this page was last open, and did not finish. ') +
-              'The Car Thing is part-written, so it will not start up until the install has finished. Nothing is lost: the copy of its own software is safe in ' + folder + '.'));
-            card.push(notice('Plug the same Car Thing back in and the install carries on from where it stopped.' + sofar + ' Homie first checks that what it wrote is still in place.'));
+              'The Car Thing is part-written, so it will not start up until the install has finished. ' + (st.backup && st.backup.none ? 'Nothing more is lost by that.' : 'Nothing is lost: the copy of its own software is safe in ' + folder + '.')));
+            card.push(notice('Plug the same Car Thing back in and the install carries on from where it stopped.' + sofar + ' Homie looks at the Car Thing first, asks you to confirm it is the same one, and checks that what it wrote is still in place.'));
             if (st.flashLosts >= 2) {
               card.push(notice('That is ' + times(st.flashLosts) + ' now. Before plugging it back in, change something: another USB-C to USB-C cable, another USB socket on this computer, and no hub in between (or a different hub). A Car Thing whose connection keeps stopping may need this several more times. Each time, the install picks up where it left off.', 'warn'));
             } else {
@@ -1949,8 +2150,8 @@
           card.push(plugSteps('Unplug the Car Thing.'));
           card.push(darkRule());
           card.push(bandTip());
-          var back = joinCard(dropped ? 'The same one is plugged back in' : 'Find my Car Thing', false);
-          card.push(para('Then press the button. The browser asks you to pick it, twice if it restarts, and ' + (st.reason === 'reload-ready' ? 'Homie goes on to check the copy' : 'the install carries on by itself') + ' as soon as it is found.', 'hw-quiet'));
+          var back = joinCard(dropped ? 'It\u2019s plugged back in' : 'Find my Car Thing', false);
+          card.push(para('Then press the button. The browser asks you to pick it, twice if it restarts, and ' + (st.reason === 'reload-ready' ? 'Homie goes on to check the copy.' : 'Homie goes on from there, with one question for you on the way.'), 'hw-quiet'));
           card.push(back.status);
           var acts = [back.button];
           if (dropped && chimeTimer && !st.quiet) {
@@ -1977,13 +2178,31 @@
             actions: [], guide: 'checkingCopy'
           };
         }
+        // The engine cannot place what is on this Car Thing.
+        if (st.phase === 'stuck') {
+          var stuck = [
+            notice('Nothing was written. This Car Thing does not hold a Car Thing\u2019s own layout, and it does not hold the one this Homie\u2019s installer writes, so Homie cannot tell what it would be writing over, and will not.', 'bad'),
+            para('That can be other software, a different build of Homie, or a layout that is damaged or missing. The browser cannot finish this one.'),
+            manualWay()
+          ];
+          if (st.backup && st.backup.where) stuck.push(notice('The copy in ' + st.backup.where + ' is untouched. Keep it.'));
+          return {
+            title: 'The browser cannot finish this Car Thing',
+            body: stuck,
+            actions: [button('Start again with a different one', startOver, 'main')],
+            guide: 'stuck'
+          };
+        }
         if (st.phase === 'nocopy') {
           var kind = st.restore ? st.restore.kind : '';
-          var out = [button('Check the folder again', verifyStored, 'main')];
+          var pointed = !!(st.restore && st.restore.pointed);
+          var out = pointed ? [button('Choose another folder', pointAtCopy, 'main'), button('Check that folder again', verifyStored)]
+            : [button('Check the folder again', verifyStored, 'main')];
           if (kind === 'ready') {
             out.push(button('Make a new copy of this Car Thing', function () { st.restore = null; memory.clear(); go('backup', 'ready'); }));
           }
-          out.push(button('Leave it', function () { dropStored(); startOver(); }));
+          // A folder the person pointed at is nothing to do with what is remembered.
+          out.push(pointed ? button('Start again with a different one', startOver) : button('Leave it', function () { dropStored(); startOver(); }));
           return {
             title: 'That folder does not hold a complete copy',
             body: [
@@ -1998,15 +2217,35 @@
         // The engine could not match this Car Thing to a copy, and an install
         // had begun on this page: is this that Car Thing?
         if (st.phase === 'ask') {
+          var chose = !!(st.backup && st.backup.pointed);
+          // No copy of it on this page: the engine's look at the Car Thing
+          // is what stands behind this, and the person is told what it means.
+          if (st.backup && st.backup.none) {
+            return {
+              title: 'Finish the install on this Car Thing?',
+              body: [
+                para('Homie looks at the Car Thing first, and writes only if it finds that a Car Thing\u2019s own software is no longer on it. If its own software is still there, nothing is written and it gets a copy first.'),
+                // Reached only on flash()'s "unmatched" for this Car Thing:
+                // it carries the installer's layout, so its own software is gone.
+                notice('Homie found the installer\u2019s layout on this Car Thing, so what was on it before is already gone. There is no copy of its own software on this page. If you do not have one anywhere, it can never be put back to how it left the factory; finishing the install loses nothing more than that.', 'warn'),
+                para('If you do have the copy that was made of it, show Homie where it is first, so it is named here and remembered.', 'hw-quiet')
+              ].concat(keepEarlier()),
+              actions: [button('Finish the install', function () { flash(true); }, 'main'),
+                button('Show Homie its copy first', pointAtCopy),
+                button('Start again with a different one', startOver)],
+              guide: 'askSame'
+            };
+          }
           return {
-            title: 'Is this the Car Thing you were just installing on?',
+            title: chose ? 'Is that the copy of this Car Thing?' : 'Is this the Car Thing you were just installing on?',
             body: [
-              para('Before writing anything, Homie checks that the Car Thing plugged in is the one it copied. This one has nothing left to check against. That is what an install leaves behind, finished or not, so it is expected for the Car Thing you were just installing on.'),
+              para('Before writing anything, Homie checks that the Car Thing plugged in is the one it copied. This one has nothing left to check against. That is what an install leaves behind, finished or not, so it is expected for ' + (chose ? 'a Car Thing an install was started on.' : 'the Car Thing you were just installing on.')),
               notice('Carry on only if this is that same Car Thing, the one copied to ' + where + '. Installing again is then safe: its own software is already saved in that folder.', 'warn'),
               para('If it is any other Car Thing, stop here. Homie cannot tell that a copy of it exists, so it will not write to it.')
             ],
-            actions: [button('It is the same one. Install again', function () { flash(true); }, 'main'),
-              button('It is a different one', startOver)],
+            actions: [button(chose ? 'Yes, that is its copy. Finish the install'
+                : (st.flashSaved && st.flashSaved.done ? 'It is the same one. Carry on with the install' : 'It is the same one. Install again'), function () { flash(true); }, 'main'),
+              button(chose ? 'No, or I am not sure' : 'It is a different one', startOver)],
             guide: 'askSame'
           };
         }
@@ -2016,10 +2255,15 @@
             title: 'Homie cannot tell which Car Thing this is',
             body: [
               notice('Nothing was written. Before writing, Homie checks that the Car Thing plugged in is the one it copied, and this one has nothing left to check against.', 'bad'),
-              para('That means its own software is already gone: it already runs Homie, or an install on it stopped part-way at some other time. There is nothing left on it to copy, and Homie will not write to a Car Thing it cannot match to a copy.'),
+              para('That is what an install leaves behind, finished or not: it already runs Homie, or an install on it stopped part-way at some other time. Homie could not match it to the copy made on this page.'),
+              para('If an install on it stopped part-way, Homie can finish it. If you still have the copy that was made of it before, show Homie where it is first.'),
               para('If it already runs Homie, it does not need this: a panel updates itself from the hub. Unplug it and give it power.', 'hw-quiet')
             ],
-            actions: [button('Start again with a different one', startOver, 'main')],
+            // The engine's answer about this very Car Thing is what is on
+            // screen, so the question can follow it directly.
+            actions: [button('An install on it did not finish. Go on', function () { finishWithoutCopy(true); }, 'main'),
+              button('Show Homie its copy first', pointAtCopy),
+              button('Start again with a different one', startOver)],
             guide: 'cannotTell'
           };
         }
@@ -2027,12 +2271,12 @@
           return {
             title: 'The install did not start',
             body: [
-              notice((st.reason === 'lost' ? 'The Car Thing dropped off the cable before anything was written.' : 'The install could not start' + (st.detail ? ': ' + st.detail : '.')) +
-                ' Nothing was written to the Car Thing.', 'bad'),
-              para('The copy of its own software is safe in ' + where + '.'),
+              notice((st.reason === 'lost' ? 'The Car Thing dropped off the cable before the install got going.' : 'The install could not start' + (st.detail ? ': ' + st.detail : '.')) +
+                ' ' + unwritten(), 'bad'),
+              para(copyLine()),
               para('Unplug the Car Thing, put it in USB mode again and install again. ' + again)
             ],
-            actions: [button('Back to USB mode', function () { backToUsb(''); }, 'main')], guide: 'flashNotStarted'
+            actions: [button('Back to USB mode', function () { backToUsb(''); }, 'main')], guide: st.untouched ? 'flashNotStarted' : 'flashUnsure'
           };
         }
         if (st.phase === 'failed') {
@@ -2044,14 +2288,14 @@
             title: 'The install stopped part-way',
             body: [
               notice(why + ' The Car Thing is only half-written, so it will not start properly yet.', 'bad'),
-              para('The copy of its own software is safe in ' + where + '.'),
+              para(copyLine()),
               para('Unplug the Car Thing, put it in USB mode again and install again. ' + again + ' If this happens twice, use another USB-C to USB-C cable, or another socket on the computer.')
             ],
             actions: [button('Back to USB mode', function () { backToUsb(''); }, 'main')], guide: 'flashFailed'
           };
         }
         var ready = [
-          para('The copy of its own software is safe in ' + where + '. Installing replaces what is on the Car Thing with Homie. It takes ten minutes or more.')
+          para(copyLine() + ' Installing replaces what is on the Car Thing with Homie. Each piece is read back after it is written, and the whole install takes a quarter of an hour or so.')
         ];
         // The Car Thing was unplugged since its copy was made: the engine
         // checks it is the same one before it writes.
@@ -2073,7 +2317,7 @@
         if (st.phase === 'ready' && st.reason) {
           ready.unshift(notice(st.wrote
             ? 'The install could not carry on' + (st.detail ? ': ' + st.detail : '.') + ' Nothing more was written. The Car Thing is still part-written from before, so it will not start up until an install has finished.'
-            : 'The install could not start' + (st.detail ? ': ' + st.detail : '.') + ' Nothing was written to the Car Thing.', 'bad'));
+            : 'The install could not start' + (st.detail ? ': ' + st.detail : '.') + ' ' + unwritten(), 'bad'));
         }
         var retry = st.phase === 'ready' && !!st.reason && st.retryReflash === true;
         return {
@@ -2084,7 +2328,7 @@
           actions: shaky && !retry
             ? [button('Change the cable or socket first', function () { backToUsb('cable'); }, 'main'), button('Install with this cable anyway', function () { flash(); })]
             : [button(retry ? 'Carry on with the install' : 'Install Homie', function () { flash(retry); }, 'main')],
-          guide: st.phase === 'ready' && st.reason ? 'flashNotStarted' : (shaky ? 'flashShaky' : (!st.session ? 'flashCheck' : (st.phase === 'found' ? 'found' : 'flash')))
+          guide: st.phase === 'ready' && st.reason ? (st.wrote ? 'flashHeld' : (st.untouched ? 'flashNotStarted' : 'flashUnsure')) : (shaky ? 'flashShaky' : (!st.session ? 'flashCheck' : (st.phase === 'found' ? 'found' : 'flash')))
         };
       },
 
@@ -2160,7 +2404,7 @@
           para('Pick a speaker on it and it is ready to use.'),
           para('From now on it updates itself from the hub. It never needs this cable again.')
         ];
-        if (st.backup) body.push(notice('Keep the folder with the copy of its own software (' + st.backup.where + ') in case you ever want it back as it was.'));
+        if (st.backup && !st.backup.none && st.backup.where) body.push(notice('Keep the folder with the copy of its own software (' + st.backup.where + ') in case you ever want it back as it was.'));
         keepEarlier().forEach(function (n) { body.push(n); });
         return {
           title: 'This Car Thing is a Homie panel',
