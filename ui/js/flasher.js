@@ -9,7 +9,7 @@
  *   H.flasher.checkBackup(folder, { sums, onProgress, signal })
  *                                               -> Promise of { parts, bytes, checksums, unit }
  *   H.flasher.flash(device, { base, reflash, resume, onProgress, onStatus, signal })
- *                                               -> Promise of { steps, bytes, matched, resumedFrom, recovered }
+ *                                               -> Promise of { steps, bytes, matched, resumedFrom, readBack, recovered }
  *   H.flasher.disconnect(device)                -> Promise
  *   H.flasher.backupStatus(device)              -> { parts, bytes, unit, at, thisDevice } or null
  *   H.flasher.backupProgress(folder)            -> Promise of { files, of, bytes, file } or null
@@ -83,28 +83,60 @@
  * the bytes saved of the one in flight). backupProgress(folder) gives the
  * same for a folder picked later, or null if nothing can be carried on.
  *
- * flash() fetches base + 'meta.json' and runs its steps in order. Nothing
- * is written unless a complete backup of this very Car Thing is at hand:
+ * flash() first settles which Car Thing this is, then fetches base +
+ * 'meta.json' and runs its steps in order. Nothing is written unless a
+ * complete backup of this very Car Thing is at hand:
  *   - one made by backup() over the same connection needs nothing more;
- *   - otherwise flash() reads the unit's key area and the partition that
- *     tells units apart, and a backup made or accepted on this page must
- *     have both (a page need not say which). No match rejects with
- *     'no-backup'.
- * A Car Thing that is part-way through a flash, or already runs Homie, has
- * nothing left to match. For that case only, pass reflash: true. It is
- * honoured only when the device carries this installer's own partition
- * table, which a unit still holding its own software never does; any
- * other unit is refused even then. matched says how it was settled:
- * 'session', 'backup' or 'reflash'. Every file is looked up, and summed
- * if the hub publishes sums, before anything is written.
+ *   - otherwise flash() reads the unit's partition table, and if that is
+ *     the original one, its key area and the partition that tells units
+ *     apart; a backup made or accepted on this page must have both (a
+ *     page need not say which).
+ * There is one exception, and only one. A Car Thing that holds, byte for
+ * byte, the partition table this hub's installer writes has been reached
+ * by that installer before: there is no original software left on it to
+ * lose. Such a unit is written to with no backup on the page, when asked
+ * with reflash: true, after that table has been read twice more with the
+ * device's staging memory overwritten before each reading. Nothing less
+ * opens that way: not another firmware's table or another build's, and
+ * never a note this browser keeps.
+ * A unit that is not written to is refused with 'no-backup' and exactly
+ * one of four flags, having only been read (one command, "amlmmc key",
+ * lifts the guard on its key area, which is a flag in its memory; the
+ * rest are reads; nothing is sent to its memory or storage):
+ *   otherUnit: true   its table is the original one, whole, and no backup
+ *                     on this page is of it: it needs its own backup.
+ *   begun: true       the same, and this browser's note says a flash of it
+ *                     was begun: it needs the backup made before that. If
+ *                     that is gone the browser cannot finish it, and the
+ *                     message names the installer script.
+ *   unmatched: true   it holds this hub's installer's table, and reflash
+ *                     was not asked for.
+ *   unplaced: true    its table is neither of those, or it has none. The
+ *                     browser will not write to it; the message names the
+ *                     installer script.
+ * matched says how a unit that is written to was settled: 'session',
+ * 'backup' or 'reflash'.
+ * Every file is looked up, and summed if the hub publishes sums, before
+ * anything is written. Every chunk written is then read back from storage
+ * and compared before the next is sent: the device's "success" is not
+ * taken as proof. A chunk that reads back wrong is written again; one
+ * that never reads back right rejects 'verify'. The startup settings are
+ * read back the same way after they are saved. readBack in the result is
+ * what was counted: { bytes, of, environment }, the image bytes read back
+ * and found right out of how many there are, and whether the saved
+ * settings were read back (null if the installer saves none). What any
+ * other command of the installer changes is not read back.
  *   onProgress({ step, steps, label, done, total, stepDone, stepTotal })
- * step counts from 1 (0 while the Car Thing is being matched to its
- * backup); done and total are bytes of the whole job.
+ * step counts from 1; done and total are bytes of the whole job. While
+ * the Car Thing is being matched to its backup, before the hub has been
+ * asked anything, step and steps are 0 and done and total count the
+ * bytes of that one reading.
  * A flash survives a stalled link. A write that stalls is tried again on
  * the same connection once the device has been roused, and then read back
  * from storage before it is believed. If the device cannot be roused the
  * flash rejects with 'lost' and wrote: true. Calling flash() again (with
- * reflash: true, since the unit is by then part-written) does not send
+ * reflash: true if the installer's table has gone across by then; with
+ * its own backup on the page if it has not) does not send
  * again what is already in place: it runs from the start, every command
  * in its turn, and each chunk the earlier flash acknowledged is read back
  * from the Car Thing and compared with the installer first. Every one of
@@ -144,12 +176,19 @@
  *                 since the unfinished backup in that folder (see startOver)
  *   'disk'        the folder could not be written or read
  *   'installer'   a file the hub should serve is missing or changed
- * and, where they apply, replug: true (unplug it and put it back in
- * flashing mode before trying again) and wrote: true (flashing had begun,
- * so the Car Thing may not start until it is flashed again). A flash()
- * that fails before it has recognised the unit also says wrote: true if
- * a flash from this page was left part-way on some Car Thing: it may be
- * this one.
+ * and, where it applies, replug: true (unplug it and put it back in
+ * flashing mode before trying again). Every failure of flash() also has
+ * wrote: true (flashing had begun, in this call or an earlier one from
+ * this browser, so the Car Thing may not start until it is flashed again)
+ * or false (it is as it was before flash() was first called on it). The
+ * one case that is a maybe is said as true: a flash() that fails before
+ * it could tell which unit this is, when this browser has left a flash
+ * part-way on some Car Thing. backup() rejects 'unsupported' with begun:
+ * true for a unit this browser began to flash: what is on it is no longer
+ * all its original software. It rejects 'unsupported' with unmatched: true
+ * for a unit that holds this hub's installer's table, and with unplaced:
+ * true for one whose table is neither that nor the original, whole (or
+ * when the hub cannot be asked which): the flags flash() uses.
  *
  * What goes over the wire, and why, is in the comments beside each routine.
  * In short, the ROM takes a bootloader into memory; the bootloader's burn
@@ -1589,7 +1628,9 @@
    * reserved area: "MPT", a version, a count and a sum, then entries of a
    * 16-byte name and a size and an offset in bytes. Old tables carry a sum
    * of the first entry counted once per entry; newer ones a sum of them
-   * all. Gives null for anything that is not a table with a good sum. */
+   * all. That older sum says nothing about any entry but the first, so
+   * every entry must also be well formed: a name of letters, digits and
+   * underscores, used once. Gives null for anything else. */
   function readTable(bytes) {
     if (bytes.length < 24 || text(bytes, 0, 3) !== 'MPT') return null;
     var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -1604,12 +1645,17 @@
     var stored = view.getUint32(20, true);
     if (stored !== (Math.imul(first, count) >>> 0) && stored !== all) return null;
     var entries = [];
+    var names = {};
     for (var i = 0; i < count; i++) {
       var at = 24 + i * 40;
       var end = at;
       while (end < at + 16 && bytes[end] !== 0) end++;
+      var name = text(bytes, at, end);
+      for (var pad = end; pad < at + 16; pad++) if (bytes[pad] !== 0) return null;
+      if (!/^[A-Za-z0-9_]+$/.test(name) || names[name]) return null;
+      names[name] = true;
       entries.push({
-        name: text(bytes, at, end),
+        name: name,
         bytes: view.getUint32(at + 16, true) + view.getUint32(at + 20, true) * 4294967296,
         offset: view.getUint32(at + 24, true) + view.getUint32(at + 28, true) * 4294967296
       });
@@ -1876,6 +1922,26 @@
     await inStep(session);
     await command(session, 'amlmmc part 1');
 
+    // Is there anything of the original left to back up? Said at once,
+    // and in the same terms flash() uses, before a long read.
+    var held = await deviceTable(session, signal);
+    var kind = tableKind(held.entries);
+    if (kind === 'other') {
+      // An installer's table, if it is the one this hub's installer writes.
+      var theirs = null;
+      try { theirs = await installerTable(baseOf(options)); } catch (e) { /* the hub cannot say */ }
+      if (installerLike(theirs) && sameBytes(held.bytes, theirs)) {
+        throw fail('unsupported', 'This Car Thing has been flashed before, or part-way: its partition table is the ' +
+          'installer\'s, not its own, so there is nothing of its original software left on it to back up.',
+          { unmatched: true });
+      }
+    }
+    if (kind !== 'stock') {
+      throw fail('unsupported', 'This Car Thing does not hold a partition table that says what it is: neither its ' +
+        'original one, whole, nor the one this hub\'s installer writes. It cannot be backed up from here.',
+        { unplaced: true });
+    }
+
     // Sizes first, so the total is known before the long part starts.
     var sizes = {};
     var rawSize = layout.rawSectors * SECTOR;
@@ -1983,6 +2049,17 @@
       // after it leans on it.
       if (item.entry && item.entry.identity && record.looksRight !== true) {
         throw fail('verify', GROUP_WORDS[item.entry.group] + ', so what was read from the Car Thing cannot be trusted.');
+      }
+      // A unit this browser began to flash no longer holds all of its
+      // original software, though its table may still be the original:
+      // what is read from it now is not a backup of it.
+      if (item.entry && item.entry.identity) {
+        var fingerprint = unitFrom(record.sha256, keys);
+        if (recallNotes().some(function (note) { return note.unit === fingerprint && changedBy(note); })) {
+          throw fail('unsupported', 'A flash of this Car Thing was begun from this browser and not finished, so what ' +
+            'is on it now is no longer all its original software and is not kept as a backup of it. Its backup is ' +
+            'the one made before that flash: point at that folder, or carry on with the install.', { begun: true });
+        }
       }
       // Only a file that has passed all of that is noted as done.
       if (!state.records[item.file]) {
@@ -2724,40 +2801,71 @@
   var SAFE_AGAIN = /^(amlmmc key|amlmmc part 1|amlmmc env)$/;
   var SAFE_REDO = /^(amlmmc key|amlmmc part 1|amlmmc env|saveenv|env save)$/;
   var FLASH_MEMO = 'homie.flasher.flash';
-  var flashMemo;   // undefined until looked for
-  var memoUnsaved = false;   // the browser's storage refused the last note
+  var flashNotes;            // undefined until looked for
+  var memoUnsaved = false;   // the browser's storage refused the last write
 
-  /* How far the last flash got: which installer, which step, how many bytes
-   * of it were acknowledged. Kept by the page, and in the browser's storage
-   * so a reload does not lose it. It is a claim, checked against the device
-   * before it is used. */
-  function recallFlash() {
-    // The browser's storage is asked every time: another tab may have
-    // finished the flash, or begun one, since this page last looked.
-    // Unless the storage refused the last note: then it holds an older
-    // one, and what this page remembers is the truth.
-    if (memoUnsaved) return flashMemo || null;
-    try {
-      if (root.localStorage) {
-        var kept = root.localStorage.getItem(FLASH_MEMO);
-        var found = kept ? JSON.parse(kept) : null;
-        flashMemo = found && typeof found.key === 'string' && Number.isInteger(found.step) && found.step >= 0 &&
-          Number.isInteger(found.offset) && found.offset >= 0 ? found : null;
-      }
-    } catch (e) { /* storage forbidden or unreadable: what this page remembers will do */ }
-    return flashMemo || null;
+  /* What flashes from this browser have left unfinished: one note for each
+   * Car Thing begun on and not finished. A note says which installer,
+   * which step, how many bytes of it were proven in place, that the unit
+   * was begun on at all, and the unit's fingerprint for as long as the
+   * unit can still give one (once the installer's partition table has
+   * gone across it cannot, and its note is then for "a unit that could
+   * not be told apart"). Kept by the page, and in the browser's storage
+   * so a reload does not lose them.
+   *
+   * A note never authorises a write. It makes errors say "part-written",
+   * makes backup() refuse a unit as no longer original, and names chunks
+   * to be read back before they are left out. Nothing else. */
+  function validNote(note) {
+    return !!note && typeof note.key === 'string' && Number.isInteger(note.step) && note.step >= 0 &&
+      Number.isInteger(note.offset) && note.offset >= 0 &&
+      (note.unit === null || note.unit === undefined || typeof note.unit === 'string');
   }
 
-  function noteFlash(memo) {
-    flashMemo = memo;
+  function recallNotes() {
+    // The browser's storage is asked every time: another tab may have
+    // finished a flash, or begun one, since this page last looked.
+    // Unless the storage refused the last write: then it holds something
+    // older, and what this page remembers is the truth.
+    if (!memoUnsaved) {
+      try {
+        if (root.localStorage) {
+          var kept = root.localStorage.getItem(FLASH_MEMO);
+          var found = kept ? JSON.parse(kept) : [];
+          if (!Array.isArray(found)) found = [found];   // as it was kept when there was one note for all
+          flashNotes = found.filter(validNote);
+          flashNotes.forEach(function (note, index) { if (typeof note.id !== 'string') note.id = 'old-' + index; });
+        }
+      } catch (e) { /* storage forbidden or unreadable: what this page remembers will do */ }
+    }
+    return (flashNotes || []).slice();
+  }
+
+  /* Changes one note and no other. The list is read afresh first, so a
+   * note another tab has written, or removed, since this flash began is
+   * neither lost nor brought back. Nothing is ever dropped to make room:
+   * a note that goes missing is a part-written unit taken for a whole one. */
+  function changeNote(id, note) {
+    var notes = recallNotes().filter(function (other) { return other.id !== id; });
+    if (note) notes.push(note);
+    flashNotes = notes;
     try {
       if (!root.localStorage) return;
-      if (memo) root.localStorage.setItem(FLASH_MEMO, JSON.stringify(memo));
+      if (notes.length) root.localStorage.setItem(FLASH_MEMO, JSON.stringify(notes));
       else root.localStorage.removeItem(FLASH_MEMO);
       memoUnsaved = false;
     } catch (e) {
       memoUnsaved = true;   // storage full or forbidden: the page still remembers
     }
+  }
+
+  function newNoteId() {
+    return Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e9).toString(36);
+  }
+
+  /* Whether, by its note, a unit's storage was changed. */
+  function changedBy(note) {
+    return !!note && (note.began === true || note.offset > 0);
   }
 
   /* Names one exact installer: its steps, and each image's size and version. */
@@ -2804,25 +2912,35 @@
     return true;
   }
 
-  /* One chunk written for certain. If the link stalls while it is being
-   * sent or while the device is copying it to storage, there is no telling
-   * how far that got. So the device is roused, whatever set-up it may have
-   * lost is sent again, the same bytes are written to the same place once
-   * more (which does no harm), and then the chunk is read back from
-   * storage and compared: after a stall, "success" alone is not believed. */
+  /* One chunk written for certain. "success" is the device's word that it
+   * copied the chunk to storage; it is not taken as proof that storage
+   * holds it. Every chunk is read back and compared before the next is
+   * sent, so a flash that finishes has seen every byte it wrote in place.
+   * A chunk that reads back wrong is written again, a few times; one that
+   * never reads back right stops the flash.
+   *
+   * If the link stalls while a chunk is being sent, copied or read back,
+   * there is no telling how far that got. So the device is roused,
+   * whatever set-up it may have lost is sent again, and the same bytes are
+   * written to the same place once more (which does no harm) and read
+   * back like any other. */
   async function sureChunk(session, chunk, blockLength, lba, setUp) {
-    for (var stalls = 0; ; stalls++) {
+    var expected = padded(chunk, SECTOR);
+    for (var stalls = 0, wrong = 0; ;) {
       try {
         await writeChunk(session, chunk, blockLength, lba);
-        if (stalls && !(await inPlace(session, lba, padded(chunk, SECTOR), blockLength))) {
-          throw fail('verify', 'After the connection stalled, a chunk was written again and does not read back as ' +
-            'written (sector ' + lba + ').');
-        }
-        return;
+        if (await inPlace(session, lba, expected, blockLength)) return;
       } catch (e) {
         if (!isOurs(e) || e.code !== 'lost' || e.refused || session.gone || stalls >= T.chunkRecoveries) throw e;
+        stalls += 1;
         await rouse(session, e);
         await setUp();
+        continue;
+      }
+      wrong += 1;
+      if (wrong > T.chunkRetries) {
+        throw fail('verify', 'A chunk was written ' + wrong + ' times and does not read back as written (sector ' +
+          lba + '), so this Car Thing\'s storage, or the link to it, cannot be trusted with the rest.');
       }
     }
   }
@@ -2841,55 +2959,69 @@
     }
   }
 
+  var MANUAL = ' It can still be recovered from a computer with the installer script (scripts/flash-panel.sh; see ' +
+    '"Prepare a Car Thing" in the guide).';
   var NOT_THIS_ONE = 'No backup on this page is of the Car Thing that is plugged in. Back this one up first.';
-  var FLASHED_BEFORE = 'This Car Thing has been flashed before, or part-way, so there is nothing left on it to match ' +
-    'against a backup. If the backup on this page is its own, flash it again as a re-flash.';
+  var FLASHED_BEFORE = 'This Car Thing has been flashed before, or part-way: it holds the installer\'s partition ' +
+    'table, so there is nothing left on it to match against a backup. It can be flashed again as a re-flash.';
+  var BEGUN_HERE = 'A flash of this Car Thing was begun from this browser and not finished, and no backup on this page ' +
+    'is of it. Point at the folder that holds the backup made before that flash. If that backup is gone, the ' +
+    'browser cannot finish this one.' + MANUAL;
+  var NO_TABLE = 'This Car Thing cannot be placed: it matches no backup on this page, and it does not hold a ' +
+    'partition table that says what it is. That is how a unit looks when a flash was cut off at the wrong moment.' +
+    MANUAL;
+  var OTHER_TABLE = 'This Car Thing cannot be placed: its partition table is neither its original one, whole, nor ' +
+    'the one this hub\'s installer writes. It may run other software, or another build of this one, or its table ' +
+    'may be damaged. The browser will not write to it.' + MANUAL;
 
-  /* A stretch of one of the installer's files. */
-  async function fetchSlice(info, from, length) {
-    if (info.ranged) {
-      for (var attempt = 0; ; attempt++) {
-        try {
-          var response = await ask(info.url, from, from + length - 1);
-          if (response.status !== 206) throw installerGone(info.url, 'stopped being served in pieces');
-          if (versionOf(response) !== info.version) {
-            var changed = installerGone(info.url, 'changed while it was being used');
-            changed.final = true;
-            throw changed;
-          }
-          var bytes = new Uint8Array(await hubBody(response.arrayBuffer()));
-          if (bytes.length !== length) throw installerGone(info.url, 'arrived short');
-          return bytes;
-        } catch (e) {
-          if ((isOurs(e) && e.final) || attempt + 1 >= T.fetchRetries) throw isOurs(e) ? e : installerGone(info.url, 'broke off part-way');
-          await sleep(T.fetchPauseMs);
-        }
-      }
+  /* Which Car Thing this is, before anything else is asked of the hub or
+   * of it. A backup made over this very connection needs no more proof.
+   * For any other, its partition table is looked at first. If that is a
+   * stock one, whole, the key area and the partition that tells units
+   * apart are read: together they are the unit's fingerprint, and a
+   * backup made or accepted on this page that has both is its backup. A
+   * unit whose table is anything else has no fingerprint: whatever sits
+   * where that partition was is not what told it apart.
+   *
+   * Nothing here changes the device: one command lifts the guard on its
+   * key area ("amlmmc key", a flag in its memory, needed before any
+   * reading by sector), and the rest only read. */
+  async function recognise(session, options, tell) {
+    session.unit = null;
+    if (session.backup) {
+      session.unit = unitOf(session.backup);
+      return { how: 'session', unit: session.unit, kind: 'stock', table: null };
     }
-    var source = openSource(info);
+    var table = await deviceTable(session, options.signal);
+    var kind = tableKind(table.entries);
+    if (kind !== 'stock') return { how: null, unit: null, kind: kind, table: table };
+    var identity = identityPart();
+    var keys = await deviceKeys(session, options.signal);
+    var size = identity.sectors * SECTOR;
+    var sum = new Sha256();
+    var got = 0;
+    var found = null;
     try {
-      for (var skipped = 0; skipped < from;) skipped += (await source.read(Math.min(T.fetchBytes, from - skipped))).length;
-      return await source.read(length);
-    } finally {
-      source.close();
+      await readPartition(session, identity.part, size, async function (chunk) {
+        sum.update(chunk);
+        got += chunk.length;
+        tell(got, size);
+      }, options.signal);
+      found = sum.hex();
+    } catch (e) {
+      if (!e.refused) throw e;   // a refusal leaves the two ends in step; anything else does not
     }
+    if (!found) return { how: null, unit: null, kind: kind, table: table };
+    session.unit = unitFrom(found, keys);
+    var its = accepted.filter(function (record) { return record.identity.keys === keys && record.identity.part === found; });
+    return { how: its.length ? 'backup' : null, unit: session.unit, kind: kind, table: table };
   }
 
-  /* Whether this Car Thing has been written by this installer before: it
-   * then carries the installer's own partition table where its stock one
-   * was, and the installer's has no partition by the name a stock unit is
-   * known by. This is something found on the device, not something
-   * missing from it. */
-  async function carriesInstallerTable(session, plan, signal) {
-    var identity = identityPart();
-    var step = null;
-    plan.forEach(function (candidate) {
-      if (candidate.kind === 'image' && candidate.address <= layout.tableAt &&
-          candidate.address + candidate.bytes >= layout.tableAt + TABLE_BYTES) step = candidate;
-    });
-    if (!step) return false;
-    var theirs = readTable(await fetchSlice(step.info, layout.tableAt - step.address, TABLE_BYTES));
-    if (!theirs || theirs.some(function (entry) { return entry.name === identity.part; })) return false;
+  /* What sits where the device keeps its partition table: the bytes, and
+   * the table if they are one. One reading, for telling what kind of unit
+   * this is; before a table is allowed to authorise a write it is read
+   * again the careful way (provenTable). */
+  async function deviceTable(session, signal) {
     var sectors = Math.ceil(TABLE_BYTES / SECTOR);
     var held = new Uint8Array(sectors * SECTOR);
     var got = 0;
@@ -2897,63 +3029,79 @@
       held.set(chunk, got);
       got += chunk.length;
     }, signal);
-    var ours = readTable(held);
-    if (!ours || ours.length !== theirs.length) return false;
-    for (var i = 0; i < ours.length; i++) {
-      if (ours[i].name !== theirs[i].name || ours[i].offset !== theirs[i].offset) return false;
-    }
-    return true;
+    return { bytes: held.subarray(0, TABLE_BYTES), entries: readTable(held) };
   }
 
-  /* Settles, before anything is written, that a backup this page holds is
-   * of the Car Thing about to be written to.
-   *
-   * A backup made over this very connection needs no more proof. For any
-   * other, the device's key area and its identity partition are read, and
-   * a backup made or accepted on this page must have both.
-   *
-   * Failing that, the only way on is a re-flash, and a re-flash needs
-   * evidence, not the lack of it: the device must carry this installer's
-   * own partition table, which only a unit already written by it does.
-   * Even then the caller has to ask for it (options.reflash). A unit
-   * without that table is treated as still holding its own software,
-   * whatever else is or is not readable on it, and is refused: it needs
-   * its own backup. Returns how it was settled. */
-  async function matchBackup(session, plan, options, tell) {
-    session.unit = null;   // the fingerprint of the unit matched; none for a re-flash
-    if (session.backup) {
-      session.unit = unitOf(session.backup);
-      return 'session';
+  /* The same bytes, read twice, with the device's staging memory filled
+   * with something else before each reading: a fetch that did nothing,
+   * whatever it answered, then hands back the filling and not a table. */
+  async function provenTable(session) {
+    var sectors = Math.ceil(TABLE_BYTES / SECTOR);
+    var readings = [];
+    for (var go = 0; go < 2; go++) {
+      var filling = new Uint8Array(sectors * SECTOR);
+      for (var i = 0; i < filling.length; i++) filling[i] = go ? 0x5a : 0xa5;
+      await writeLargeMemory(session, ADDR_STAGE, filling, 4096, 'clearing the staging memory');
+      readings.push(await rawChunk(session, layout.tableAt / SECTOR, sectors));
     }
-    var identity = identityPart();
-    var keys = await deviceKeys(session, options.signal);
-    var candidates = accepted.filter(function (record) { return record.identity.keys === keys && record.identity.part; });
-    if (candidates.length) {
-      var size = identity.sectors * SECTOR;
-      var sum = new Sha256();
-      var got = 0;
-      var found = null;
-      try {
-        await readPartition(session, identity.part, size, async function (chunk) {
-          sum.update(chunk);
-          got += chunk.length;
-          tell(got, size);
-        }, options.signal);
-        found = sum.hex();
-      } catch (e) {
-        if (!e.refused) throw e;   // a refusal leaves the two ends in step; anything else does not
-      }
-      var its = candidates.filter(function (record) { return record.identity.part === found; });
-      if (found && its.length) {
-        session.unit = unitOf(its[0]);
-        return 'backup';
-      }
+    if (!sameBytes(readings[0], readings[1])) {
+      throw fail('verify', 'Two readings of this Car Thing\'s partition table differ, so nothing is written to it.');
     }
-    if (await carriesInstallerTable(session, plan, options.signal)) {
-      if (options.reflash) return 'reflash';
-      throw fail('no-backup', FLASHED_BEFORE, { unmatched: true });
+    return readings[0].subarray(0, TABLE_BYTES);
+  }
+
+  /* What kind of table this is.
+   *   'stock': every partition of the original layout is named in it, each
+   *            where the original has it. Such a unit holds, or held, its
+   *            own software, and is only written to with its own backup.
+   *   'other': a well-formed table that is not that.
+   *   'none':  no table. */
+  function tableKind(entries) {
+    if (!entries) return 'none';
+    var found = {};
+    entries.forEach(function (entry) { found[entry.name] = entry; });
+    var whole = layout.parts.every(function (part) {
+      return found[part.part] && found[part.part].offset === part.offset * SECTOR;
+    });
+    return whole ? 'stock' : 'other';
+  }
+
+  /* The partition table the hub's installer writes: the bytes of it, cut
+   * from the image that covers that place, or null if no image does. */
+  async function tableOf(plan) {
+    var step = null;
+    plan.forEach(function (candidate) {
+      if (candidate.kind === 'image' && candidate.address <= layout.tableAt &&
+          candidate.address + candidate.bytes >= layout.tableAt + TABLE_BYTES) step = candidate;
+    });
+    if (!step) return null;
+    var source = openSource(step.info, layout.tableAt - step.address);
+    try {
+      return await source.read(TABLE_BYTES);
+    } finally {
+      source.close();
     }
-    throw fail('no-backup', NOT_THIS_ONE, { otherUnit: true });
+  }
+
+  /* The same, for a caller that has not yet read the installer's steps. */
+  async function installerTable(base) {
+    var plan = planFrom(JSON.parse(utf8(await fetchWhole(base + 'meta.json'))), base);
+    for (var i = 0; i < plan.length; i++) {
+      if (plan[i].kind !== 'image') continue;
+      plan[i].info = await probe(plan[i].url);
+      plan[i].bytes = plan[i].info.size;
+    }
+    return tableOf(plan);
+  }
+
+  /* Whether the bytes are a table an installer could have written: well
+   * formed, and not a stock one. An installer that carried a stock table
+   * would make every untouched unit look flashed. */
+  function installerLike(bytes) {
+    if (!bytes) return false;
+    var padded = new Uint8Array(Math.ceil(TABLE_BYTES / SECTOR) * SECTOR);
+    padded.set(bytes);
+    return tableKind(readTable(padded)) === 'other';
   }
 
   /* When the hub publishes sums for its images, each image is fetched and
@@ -2989,30 +3137,38 @@
 
   async function flash(device, options) {
     options = options || {};
-    requireSupport();
-    var session = sessionOf(device);
-    if (!accepted.length) {
-      throw fail('no-backup', 'Nothing is written to a Car Thing until its original software is backed up. ' +
-        'Make a backup first, or point at the folder that holds one.');
+    try {
+      requireSupport();
+      var session = sessionOf(device);
+      // With no backup on the page nothing will match, and the refusal
+      // then says what kind of unit this is: one still holding its own
+      // software (otherUnit), one an installer has reached (unmatched),
+      // or one that cannot be placed (unplaced).
+      return await exclusively(session, 'flash', function () {
+        return flashFrom(session, options);
+      });
+    } catch (e) {
+      // Every failure says whether the Car Thing may have been changed.
+      if (isOurs(e) && e.wrote === undefined) e.wrote = false;
+      throw e;
     }
-    return exclusively(session, 'flash', function () {
-      return flashFrom(session, options);
-    });
   }
 
-  /* Before the Car Thing has been recognised, all that is known is whether
-   * a flash from this page was left part-way on some unit. If one was, a
-   * failure this early says so (wrote: true): it may be this one. Once
-   * the unit is known, flashFrom says exactly. */
+  /* Until the Car Thing has been recognised, all that is known is whether
+   * a flash from this browser was left part-way on some unit. If one was,
+   * a failure that early says so (wrote: true): it may be this one. Once
+   * the unit is known, the answer is exact. */
   async function flashFrom(session, options) {
-    session.unsettled = true;   // which unit this is, and so whose note, is not yet known
+    session.known = null;   // whether this unit was changed before this call; null until it is recognised
     try {
       return await flashOn(session, options);
     } catch (e) {
-      if (isOurs(e) && e.wrote === undefined && session.unsettled && recallFlash()) e.wrote = true;
+      if (isOurs(e) && e.wrote === undefined) {
+        var may = session.known === null ? recallNotes().some(changedBy) : session.known;
+        if (may && e.code === 'lost') partWritten(e);
+        else e.wrote = may;
+      }
       throw e;
-    } finally {
-      session.unsettled = false;
     }
   }
 
@@ -3021,6 +3177,34 @@
     var signal = options.signal;
     var base = baseOf(options);
     var report = reporter(options.onProgress);
+    session.say = typeof options.onStatus === 'function' ? options.onStatus : null;
+
+    // First, which Car Thing this is. Its answers must line up, and then
+    // it is matched to a backup if one on this page is its own.
+    await inStep(session);
+    var who = await recognise(session, options, function (got, size) {
+      report({ step: 0, steps: 0, label: 'Checking this is the Car Thing that was backed up',
+        done: got, total: size, stepDone: got, stepTotal: size });
+    });
+    // What this browser has on record about it. A unit with a fingerprint
+    // has its own note or none. One without is beyond telling apart: a
+    // note that names no unit may be about it; a note that names one is
+    // about a unit that could still be told apart, so not this one.
+    var notes = recallNotes();
+    var own = who.unit ? notes.filter(function (note) { return note.unit === who.unit; })[0] || null : null;
+    var loose = notes.filter(function (note) { return !note.unit; });
+    session.known = who.unit ? changedBy(own) : (who.kind === 'stock' ? false : loose.some(changedBy));
+
+    // A unit that matched no backup, where nothing from the hub can change
+    // the answer. One with a stock table needs its own backup, shown and
+    // matched in the ordinary way, begun on or not: a note of this
+    // browser's makes the refusal say so, and opens nothing. One with no
+    // table at all cannot be placed.
+    if (!who.how && who.kind === 'stock') {
+      if (changedBy(own)) throw fail('no-backup', BEGUN_HERE, { begun: true });
+      throw fail('no-backup', NOT_THIS_ONE, { otherUnit: true });
+    }
+    if (!who.how && who.kind === 'none') throw fail('no-backup', NO_TABLE, { unplaced: true });
 
     // Everything the hub must supply is looked up before the first write.
     var meta, metaText;
@@ -3053,62 +3237,78 @@
       }
     }
     var total = plan.reduce(function (a, s) { return a + s.bytes; }, 0);
+
+    // The one case in which a Car Thing is written to with no backup of it
+    // on the page: it holds, byte for byte, the partition table this hub's
+    // installer writes. Then an installer has been here before, and there
+    // is no original software left to lose. Nothing less will do: not
+    // another firmware's table, not another build's, not a note. And it is
+    // done only when asked for (options.reflash), on a second, careful
+    // reading of that table.
+    var theirs = await tableOf(plan);
+    var matched = who.how;
+    if (!matched) {
+      if (!installerLike(theirs) || !sameBytes(who.table.bytes, theirs)) {
+        throw fail('no-backup', OTHER_TABLE, { unplaced: true });
+      }
+      if (!options.reflash) throw fail('no-backup', FLASHED_BEFORE, { unmatched: true });
+      if (!sameBytes(await provenTable(session), theirs)) {
+        throw fail('no-backup', OTHER_TABLE, { unplaced: true });
+      }
+      matched = 'reflash';
+    }
+
     checkAbort(signal);
     await checkImages(plan, sums, total, report, signal);
+    // The hub may have taken minutes over that: the device is asked once
+    // more whether its answers still line up.
+    await inStep(session);
 
-    // An earlier flash of this same installer that stopped part-way left
-    // a note of how far it got: which step, how many bytes of it, and the
-    // fingerprint of the unit if it was known then.
+    // The note this flash goes by, and keeps. For a unit with a
+    // fingerprint, its own. For one without, the note of this installer
+    // that names no unit and claims the most: what it claims is looked at
+    // on the device, chunk by chunk, before any of it counts, so the
+    // wrong note costs time and nothing else. A note that names a unit is
+    // never taken over by another.
     var key = installerKey(metaText, plan, sums);
-    var prior = recallFlash();
-    // Two things are read from the note, and they are kept apart. Whether
-    // a unit was changed: that holds whatever installer it was. And how
+    var coveredBy = function (note) {
+      var bytes = 0;
+      if (!note || note.key !== key || note.step > plan.length) return 0;
+      plan.forEach(function (step, index) {
+        if (step.kind !== 'image') return;
+        if (index < note.step) bytes += step.bytes;
+        else if (index === note.step) bytes += Math.min(note.offset, step.bytes);
+      });
+      return bytes;
+    };
+    var prior = own;
+    if (!who.unit) {
+      loose.forEach(function (note) {
+        if (note.key === key && (!prior || coveredBy(note) > coveredBy(prior))) prior = note;
+      });
+    }
+    var noteId = prior ? prior.id : newNoteId();
+    // Once the installer's table has gone across, the unit cannot give its
+    // fingerprint again, and its note stops naming it.
+    var tableStep = -1;
+    plan.forEach(function (step, index) {
+      if (step.kind === 'image' && step.address <= layout.tableAt && step.address + step.bytes > layout.tableAt) tableStep = index;
+    });
+    var pastTable = function (step, offset) {
+      if (tableStep < 0) return false;
+      return step > tableStep || (step === tableStep && offset > layout.tableAt - plan[tableStep].address);
+    };
+    // Two things are read from a note, and they are kept apart. Whether
+    // the unit was changed: that holds whatever installer it was. And how
     // far this installer got, for carrying on: that needs the same one.
     var memo = prior && prior.key === key && prior.step <= plan.length ? prior : null;
-    var covered = 0;       // image bytes the note says went across
-    var altered = !!prior && (prior.began === true || prior.offset > 0);
+    var covered = coveredBy(memo);
+    var altered = session.known === true;
     if (memo) {
       plan.forEach(function (step, index) {
-        if (step.kind === 'image') {
-          if (index < memo.step) covered += step.bytes;
-          else if (index === memo.step) covered += Math.min(memo.offset, step.bytes);
-        } else if (step.kind === 'command' && index <= memo.step && !SAFE_AGAIN.test(step.command)) {
-          altered = true;
-        }
+        if (step.kind === 'command' && index <= memo.step && !SAFE_AGAIN.test(step.command)) altered = true;
       });
-      if (covered > 0) altered = true;
     }
-
-    // The device: its answers must line up, and it must be the one that
-    // was backed up.
-    session.say = typeof options.onStatus === 'function' ? options.onStatus : null;
-    var matched;
-    try {
-      await inStep(session);
-      matched = await matchBackup(session, plan, options, function (got, size) {
-        report({ step: 0, steps: plan.length, label: 'Checking this is the Car Thing that was backed up',
-          done: 0, total: total, stepDone: got, stepTotal: size });
-      });
-      await inStep(session);
-    } catch (e) {
-      // It dropped before it could be told which unit this is. If a flash
-      // from this page was left part-way, this may be that one.
-      if (altered && isOurs(e) && e.code === 'lost') partWritten(e);
-      throw e;
-    }
-
-    session.unsettled = false;
-    // Is the note about this Car Thing? One matched to its backup has a
-    // fingerprint to compare. One that can only be re-flashed has none:
-    // the note may be about it, and what the note claims is looked at on
-    // the device before any of it counts.
-    if (prior && session.unit && prior.unit && prior.unit !== session.unit) {
-      prior = null;
-      memo = null;
-      covered = 0;
-      altered = false;
-    }
-    var unit = session.unit || (prior && prior.unit) || null;
 
     // The note is only a claim. This flash runs from the start like any
     // other, every command in its turn; what the claim changes is that
@@ -3136,15 +3336,34 @@
       }
     };
 
+    // Where the startup settings are kept: by the installer's own table
+    // if it has one, else where the original layout keeps them.
+    var envAt = null;
+    if (installerLike(theirs)) {
+      var sized = new Uint8Array(Math.ceil(TABLE_BYTES / SECTOR) * SECTOR);
+      sized.set(theirs);
+      readTable(sized).forEach(function (entry) { if (entry.name === 'env') envAt = entry.offset; });
+    }
+    if (envAt === null) {
+      layout.parts.forEach(function (part) { if (part.text) envAt = part.offset * SECTOR; });
+    }
+    var given = null;          // the startup settings last handed over
+    var environment = null;    // whether settings were saved and read back; null if the installer saves none
+    var proven = 0;            // image bytes read back from storage and found as the installer has them
+
     var done = 0;
-    // A Car Thing that was written to before may already be unable to start.
-    // So may one an earlier flash of this installer changed, by its note,
-    // whether or not this flash goes by the note.
-    var wrote = matched === 'reflash' || altered;
+    // A Car Thing a flash from this browser left part-way may already be
+    // unable to start, whether or not this flash goes by the note of it.
+    // (A panel that is whole and is only being flashed again is not such
+    // a one: until its first chunk is sent it can still be left as it is.)
+    var wrote = altered;
+    session.known = wrote;
     // Progress is noted only once something has been changed: a flash
     // stopped before that leaves nothing behind to be mistaken for one.
     var note = function (step, offset) {
-      if (!claim && wrote) noteFlash({ key: key, step: step, offset: offset, unit: unit, began: true, at: Date.now() });
+      if (claim || !wrote) return;
+      changeNote(noteId, { id: noteId, key: key, step: step, offset: offset,
+        unit: who.unit && !pastTable(step, offset) ? who.unit : null, began: true, at: Date.now() });
     };
     // The moment before the first change: stopping is honoured one last
     // time, and then it is on record that this unit was begun on, whether
@@ -3171,11 +3390,28 @@
           // counts as writing, from before it is sent.
           if (!SAFE_AGAIN.test(current.command)) begin(n, 0);
           await sureStep(session, SAFE_REDO.test(current.command), setUp, makeCommandStep(session, current.command));
+          // "success" to saving the settings is the device's word, like a
+          // write's. What it saved is read back and compared; saved wrong,
+          // it is given them and told to save again, a few times.
+          if (SAVES.test(current.command) && given && envAt !== null) {
+            for (var again = 0; ; again++) {
+              var amiss = await envInPlace(session, envAt, given.text);
+              if (!amiss) break;
+              if (again >= T.chunkRetries) {
+                throw fail('verify', 'The startup settings were saved ' + (again + 1) + ' times and do not read back ' +
+                  'as given (' + amiss + ').');
+              }
+              await sureStep(session, true, setUp, makeEnvStep(session, given.data));
+              await sureStep(session, true, setUp, makeCommandStep(session, current.command));
+            }
+            environment = true;
+          }
         } else if (current.kind === 'wait') {
           await sleep(current.ms);
         } else if (current.kind === 'env') {
           // Only memory changes here; a later "saveenv" step makes it last.
           await sureStep(session, true, setUp, makeEnvStep(session, current.data));
+          given = current;
         } else if (current.kind === 'image') {
           await sureStep(session, true, setUp, makeCommandStep(session, 'amlmmc part 1'));
           var source = openSource(current.info);
@@ -3202,6 +3438,7 @@
                 await sureChunk(session, chunk, current.blockLength, lba, setUp);
               }
               at += chunk.length;
+              proven += chunk.length;   // read back either way: before it was left out, or after it was written
               // While the claim stands the note already says more than this.
               note(n, at);
               tell(done + at, at);
@@ -3223,15 +3460,23 @@
       // Every write was answered "success". This shows each of those
       // answers was to the write it was taken for, the last command's too.
       await inStep(session);
-      noteFlash(null);
+      changeNote(noteId, null);
     } catch (e) {
       // Whatever it was, say truthfully whether writing had begun.
       var error = isOurs(e) ? e : fail('lost', 'Something unexpected went wrong while flashing.',
         { unexpected: true, detail: String((e && e.message) || e) });
       if (wrote) partWritten(error);
+      else error.wrote = false;
       throw error;
     }
-    return { steps: plan.length, bytes: total, matched: matched, resumedFrom: skipped, recovered: session.recovered || 0 };
+    // readBack is what was counted, not a promise: the image bytes that
+    // were fetched back from storage and found as the installer has them
+    // (those left out included: they were read before they were left
+    // out), out of how many there are; and whether the startup settings
+    // were read back after being saved (null if the installer saves
+    // none). What any other command of the installer changed is not read.
+    return { steps: plan.length, bytes: total, matched: matched, resumedFrom: skipped,
+      readBack: { bytes: proven, of: total, environment: environment }, recovered: session.recovered || 0 };
   }
 
   function partWritten(error) {
@@ -3240,6 +3485,54 @@
     error.message += ' The Car Thing is part-written and may not start: put it back in flashing mode and flash it ' +
       'again. What is already in place is checked and not sent a second time.';
     return error;
+  }
+
+  var SAVES = /^(saveenv|env save)$/;
+
+  /* The startup settings as text, the way the bootloader takes them in:
+   * one "name=value" to a line, a backslash before the line end carrying
+   * the value on, lines that start with "#" and blank ones passed over. */
+  function envEntries(text) {
+    var entries = {};
+    var lines = [];
+    var line = '';
+    for (var i = 0; i < text.length; i++) {
+      if (text[i] === '\\' && text[i + 1] === '\n') { line += '\n'; i += 1; }
+      else if (text[i] === '\n') { lines.push(line); line = ''; }
+      else line += text[i];
+    }
+    lines.push(line);
+    lines.forEach(function (entry) {
+      entry = entry.replace(/^[ \t]+/, '');
+      var eq = entry.indexOf('=');
+      if (!entry || entry[0] === '#' || eq <= 0) return;
+      entries[entry.slice(0, eq)] = entry.slice(eq + 1);
+    });
+    return entries;
+  }
+
+  /* The startup settings as the device saved them, read back from storage
+   * and held against what it was given: their own checksum must be right,
+   * and every setting given must be there with the value given (one given
+   * as empty may be there empty or not at all). Says what is wrong, or
+   * null. The device keeps other settings of its own beside these. */
+  async function envInPlace(session, at, given) {
+    var saved = readEnv(await steadyChunk(session, at / SECTOR, Math.ceil(layout.envBytes / SECTOR)));
+    if (!saved.crcOk) return 'their own checksum does not match';
+    var have = {};
+    saved.text.split('\n').forEach(function (entry) {
+      var eq = entry.indexOf('=');
+      if (eq > 0) have[entry.slice(0, eq)] = entry.slice(eq + 1);
+    });
+    var want = envEntries(given);
+    var names = Object.keys(want);
+    for (var i = 0; i < names.length; i++) {
+      var value = want[names[i]];
+      if (value === '' ? (have[names[i]] !== undefined && have[names[i]] !== '') : have[names[i]] !== value) {
+        return '"' + names[i] + '" is not as it was given';
+      }
+    }
+    return null;
   }
 
   function makeCommandStep(session, line) {
@@ -3290,7 +3583,7 @@
       layout: function (other) { layout = other || STOCK; },
       bootSums: function (other) { bootSums = other || BOOT_SUMS; },
       forgetBackups: function () { accepted = []; },
-      forgetFlash: function () { flashMemo = undefined; memoUnsaved = false; },
+      forgetFlash: function () { flashNotes = undefined; memoUnsaved = false; },
       sleep: sleep,
       timedByWorker: function () { return !!ticker; }
     }

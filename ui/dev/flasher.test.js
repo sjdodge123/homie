@@ -45,10 +45,17 @@ function unitOf(device) {
 }
 
 /* A partition table like a flashed panel's: no "settings", "data" straight after the logo. */
+const INSTALLER_ENTRIES = [
+  { name: 'bootloader', offset: 0, size: 128 * 512 }, { name: 'reserved', offset: TABLE_AT, size: 256 * 512 },
+  { name: 'env', offset: 432 * 512, size: 256 * 512 }, { name: 'data', offset: 1024 * 512, size: Math.pow(2, 44) }];
 function installerTable() {
-  return fake.partitionTable([
-    { name: 'bootloader', offset: 0, size: 128 * 512 }, { name: 'reserved', offset: TABLE_AT, size: 256 * 512 },
-    { name: 'env', offset: 432 * 512, size: 256 * 512 }, { name: 'data', offset: 1024 * 512, size: Math.pow(2, 44) }]);
+  return fake.partitionTable(INSTALLER_ENTRIES);
+}
+
+/* The original layout's own table, as entries. */
+function stockEntries() {
+  return fake.SMALL_PARTS.map((part) => ({ name: part.part, offset: part.offset * 512, size: part.sectors * 512 }))
+    .concat([{ name: 'reserved', offset: TABLE_AT, size: 256 * 512 }]);
 }
 
 /* A fresh pretend world for each test. */
@@ -167,6 +174,11 @@ async function backedUp(w) {
   await flasher.backup(device, { folder: w.folder });
   return device;
 }
+
+/* What the browser's storage holds about unfinished flashes: one note for each unit begun on. */
+function notesKept() { return JSON.parse(globalThis.localStorage.getItem('homie.flasher.flash') || '[]'); }
+function noteKept() { return notesKept()[0]; }
+function keepNote(note) { globalThis.localStorage.setItem('homie.flasher.flash', JSON.stringify([note])); }
 
 /* The commands that do something, without the ones that only prove the
  * answers line up. */
@@ -425,8 +437,9 @@ test('backup: the start of storage and every partition, read twice, on disk whol
   // The start of storage, sector for sector, with the reserved area and its keys inside it.
   assert.equal(w.folder.bytes(RAW).length, RAW_BYTES);
   assert.equal(sha(w.folder.bytes(RAW)), sha(w.device.storage.subarray(0, RAW_BYTES)));
-  // Twice for every chunk of it, and twice each for the three small reads a unit is recognised by.
-  assert.equal(w.device.readings.mem, 2 * Math.ceil(fake.SMALL_LAYOUT.rawSectors / 100) + 2 * 3);
+  // Twice for every chunk of it, twice each for the three small reads a unit is recognised by,
+  // and once for the look at its partition table before anything else.
+  assert.equal(w.device.readings.mem, 2 * Math.ceil(fake.SMALL_LAYOUT.rawSectors / 100) + 2 * 3 + 1);
 
   let bytes = RAW_BYTES;
   for (const entry of fake.SMALL_PARTS) {
@@ -511,15 +524,28 @@ test('backup: an answer that arrives after its asker gave up is not taken for th
 
 test('backup: a start of storage that is not one is refused', async () => {
   // The same stale memory handed out whatever was asked for: two readings agree, and both are wrong.
+  // The first look at where the table belongs already finds nothing there.
   const w = world({ device: { faults: { sameMemory: true } } });
-  const error = await fails(flasher.backup(await flasher.connect(), { folder: w.folder }), 'verify');
-  assert.match(error.message, /partition table/);
+  const stale = await fails(flasher.backup(await flasher.connect(), { folder: w.folder }), 'unsupported');
+  assert.equal(stale.unplaced, true);
   assert.equal(w.folder.files.has('homie-backup.json'), false);
   assert.equal(flasher.backupStatus(), null);
 
-  // A device with nothing where the partition table belongs.
+  // A table that was there at that first look and is not in the file that was then read: the file is what counts.
+  const w1 = world();
+  let spoiled = false;
+  const error = await fails(flasher.backup(await flasher.connect(), { folder: w1.folder, onProgress: (p) => {
+    if (!spoiled && p.name === RAW && p.partDone > 0) { spoiled = true; w1.device.storage.fill(0xee, TABLE_AT, TABLE_AT + 64); }
+  } }), 'verify');
+  assert.equal(spoiled, true);
+  assert.match(error.message, /partition table/);
+  assert.equal(w1.folder.files.has('homie-backup.json'), false);
+
+  // A device with nothing where the partition table belongs: said at once, before any long read.
   const w2 = world({ device: { noTable: true } });
-  await fails(flasher.backup(await flasher.connect(), { folder: w2.folder }), 'verify');
+  const none = await fails(flasher.backup(await flasher.connect(), { folder: w2.folder }), 'unsupported');
+  assert.equal(none.unplaced, true);
+  assert.equal(w2.device.readings.mem, 1, 'one look at where the table belongs, and no more');
   assert.equal(w2.folder.files.has('homie-backup.json'), false);
 });
 
@@ -540,15 +566,38 @@ test('backup: the start of storage must agree with the partitions that lie insid
   assert.equal(w.folder.files.has('homie-backup.json'), false);
 });
 
-test('backup: a table that is there but describes another layout stops it', async () => {
-  const w2 = world({ device: { tableEntries: [
-    { name: 'bootloader', offset: 0, size: 64 * 512 }, { name: 'reserved', offset: 144 * 512, size: 256 * 512 },
-    { name: 'env', offset: 432 * 512, size: 256 * 512 }, { name: 'data', offset: 1024 * 512, size: 1000 * 512 }] } });
+test('backup: a table that is not the original one, whole, stops it at once, and says which kind it is', async () => {
+  // The table this hub's installer writes, as on a unit already flashed: the flag flash() uses.
+  const w2 = world({ device: { tableEntries: INSTALLER_ENTRIES } });
+  installer(w2.hub);
   const device2 = await flasher.connect();
   const error = await fails(flasher.backup(device2, { folder: w2.folder }), 'unsupported');
-  assert.match(error.message, /already have been flashed/);
-  assert.match(error.detail, /settings is missing/);
+  assert.equal(error.unmatched, true);
+  assert.match(error.message, /nothing of its original software left/);
+  assert.equal(w2.device.readings.mem, 1);
   assert.equal(w2.folder.files.has('homie-backup.json'), false);
+
+  // Any other table, or the same one with no hub to say it is the installer's: it cannot be placed.
+  for (const make of [
+    () => { const w = world({ device: { tableEntries: INSTALLER_ENTRIES.concat([{ name: 'extra', offset: 700 * 512, size: 512 }]) } }); installer(w.hub); return w; },
+    () => world({ device: { tableEntries: INSTALLER_ENTRIES } }),
+    // the original table with one partition gone from it
+    () => { const w = world({ device: { tableEntries: stockEntries().filter((entry) => entry.name !== 'misc') } }); installer(w.hub); return w; }
+  ]) {
+    const w = make();
+    const other = await fails(flasher.backup(await flasher.connect(), { folder: w.folder }), 'unsupported');
+    assert.equal(other.unplaced, true);
+    assert.ok(!other.unmatched);
+    assert.equal(w.device.readings.mem, 1, 'one look, and no long read');
+  }
+
+  // The original table, every partition where it belongs, but one of a size this page does not read by:
+  // found once the start of storage is in.
+  const w3 = world({ device: { tableEntries: stockEntries().map((entry) => (entry.name === 'misc' ? Object.assign({}, entry, { size: 8 * 512 }) : entry)) } });
+  const odd = await fails(flasher.backup(await flasher.connect(), { folder: w3.folder }), 'unsupported');
+  assert.match(odd.message, /already have been flashed/);
+  assert.match(odd.detail, /misc is/);
+  assert.equal(w3.folder.files.has('homie-backup.json'), false);
 });
 
 test('backup: startup settings with a byte that is not plain text are kept as they are', async () => {
@@ -571,7 +620,7 @@ test('backup: unplugged part-way is a clean "lost", and leaves no backup behind'
   assert.equal(w.folder.files.has('homie-backup.incomplete'), true);
   assert.equal(flasher.backupStatus(), null);
   installer(w.hub);
-  await fails(flasher.flash(device, { base: BASE }), 'no-backup');
+  assert.equal((await fails(flasher.flash(device, { base: BASE }), 'lost')).wrote, false);
   await fails(flasher.checkBackup(w.folder), 'verify');
 });
 
@@ -1183,14 +1232,20 @@ test('checkBackup: missing, mis-sized and damaged files are named', async () => 
 
 /* ---- flash(): which Car Thing ------------------------------------------ */
 
-test('flash: refuses without a backup, and sends the device nothing', async () => {
+test('flash: refuses without a backup, having only looked at what kind of unit it is', async () => {
   const w = world();
   installer(w.hub);
   const device = await flasher.connect();
   const before = w.device.commands.length;
   const error = await fails(flasher.flash(device, { base: BASE }), 'no-backup');
-  assert.match(error.message, /backed up/);
-  assert.equal(w.device.commands.length, before);
+  assert.equal(error.otherUnit, true, 'its own software is still on it');
+  assert.equal(error.wrote, false);
+  assert.match(error.message, /Back this one up first/);
+  // It was read, to say which of the three kinds it is, and sent nothing that changes anything.
+  assert.ok(real(w.device.commands.slice(before)).every((c) => /^(amlmmc key|amlmmc part 1|amlmmc read 1 |upload mem |upload store settings )/.test(c)),
+    real(w.device.commands.slice(before)).join(' | '));
+  assert.equal(w.device.memoryWrites, 0);
+  assert.equal(w.hub.requests ? w.hub.requests.length : 0, 0, 'and the hub was not asked for anything');
   assert.equal(w.device.writes, 0);
   assert.equal(w.device.memoryWrites, 0);
 });
@@ -1207,7 +1262,7 @@ test('flash: a backup of one Car Thing does not unlock another', async () => {
   assert.match(error.message, /Back this one up first/);
   assert.equal(other.writes, 0);
   assert.equal(other.memoryWrites, 0);
-  assert.ok(real(other.commands).every((c) => /^(amlmmc part 1|amlmmc key|amlmmc read 1 |upload mem )/.test(c)), real(other.commands).join(' | '));
+  assert.ok(real(other.commands).every((c) => /^(amlmmc part 1|amlmmc key|amlmmc read 1 |upload mem |upload store settings )/.test(c)), real(other.commands).join(' | '));
 
   // Saying it is a re-flash does not help: its own software is plainly still there.
   await fails(flasher.flash(device, { base: BASE, reflash: true }), 'no-backup');
@@ -1295,7 +1350,14 @@ test('flash: "re-flash" is not taken on the absence of evidence', async () => {
     const unit = make(w);
     const device = await flasher.connect();
     const error = await fails(flasher.flash(device, { base: BASE, reflash: true }), 'no-backup');
-    assert.equal(error.otherUnit, true);
+    if (unit.options.noTable) {
+      // That one cannot be placed at all, and is told where to turn.
+      assert.equal(error.unplaced, true);
+      assert.match(error.message, /flash-panel\.sh/);
+    } else {
+      assert.equal(error.otherUnit, true);
+    }
+    assert.equal(error.wrote, false);
     assert.equal(unit.writes, 0);
     assert.equal(unit.memoryWrites, 0);
   }
@@ -1339,7 +1401,8 @@ test('flash: follows meta.json, and what lands on storage is the installer', asy
   const seen = [];
   const result = await flasher.flash(device, { base: BASE, onProgress: (p) => seen.push(p) });
 
-  assert.deepEqual(result, { steps: 5, bytes: 700000, matched: 'session', resumedFrom: 0, recovered: 0 });
+  assert.deepEqual(result, { steps: 5, bytes: 700000, matched: 'session', resumedFrom: 0,
+    readBack: { bytes: 700000, of: 700000, environment: true }, recovered: 0 });
   assert.equal(globalThis.localStorage.getItem('homie.flasher.flash'), null, 'nothing is left to carry on from');
   flashed(w, files);
   // The end of the last sector is zeros, not leftovers from the chunk before.
@@ -1354,7 +1417,11 @@ test('flash: follows meta.json, and what lands on storage is the installer', asy
   assert.equal(sent[0], 'amlmmc key');
   assert.equal(sent[1], 'amlmmc part 1');
   assert.equal(sent[2], 'amlmmc write 1 0x13000000 0x0 0x40');
-  assert.equal(sent[sent.length - 1], 'saveenv');
+  // The last thing that changes anything is the saving of the settings; after it they are only read back.
+  const saved = sent.lastIndexOf('saveenv');
+  assert.ok(saved > 0);
+  assert.ok(sent.slice(saved + 1).every((c) => /^(amlmmc key|amlmmc read 1 |upload mem )/.test(c)), sent.slice(saved + 1).join(' | '));
+  assert.ok(sent.slice(saved + 1).length >= 2, 'and they were read back');
   assert.ok(sent.indexOf('env import -t 0x13000000 0x' + files.env.length.toString(16)) > 0);
   assert.equal(w.device.writes, Math.ceil(100000 / 32768) + Math.ceil(600000 / 32768));
   // The answers were proven to line up before the first write and after the last command.
@@ -1413,7 +1480,7 @@ test('flash: an installer it does not understand is refused before anything is w
     const device = await backedUp(w);
     const before = w.device.commands.length;
     await fails(flasher.flash(device, { base: BASE }), 'unsupported');
-    assert.equal(w.device.commands.length, before);
+    assert.deepEqual(real(w.device.commands.slice(before)), [], 'the device was asked nothing but whether its answers line up');
     assert.equal(w.device.writes, 0);
   }
 });
@@ -1426,7 +1493,7 @@ test('flash: a file missing from the hub is found out before anything is written
   const before = w.device.commands.length;
   const error = await fails(flasher.flash(device, { base: BASE }), 'installer');
   assert.ok(!error.wrote);
-  assert.equal(w.device.commands.length, before);
+  assert.deepEqual(real(w.device.commands.slice(before)), [], 'the device was asked nothing but whether its answers line up');
 
   const w2 = world();
   const device2 = await backedUp(w2);   // no installer at all
@@ -1544,15 +1611,54 @@ test('flash: a write that stalls is done again on the same connection and read b
   }
 });
 
-test('flash: after a stall, a chunk that does not read back as written stops it', async () => {
-  const w = world();
-  installer(w.hub);
-  const device = await backedUp(w);
-  w.device.faults.lostWrite = 9;
-  w.device.faults.spoilWrite = 10;      // the second go at it says "success" and leaves a wrong byte
-  const error = await fails(flasher.flash(device, { base: BASE }), 'verify');
+test('flash: every chunk is read back; one stored wrongly is written again, and one that never holds stops it', async () => {
+  // "success", and a wrong byte on storage: on a chunk of the first image, and on one of the second.
+  for (const spoiled of [2, 9]) {
+    const w = world();
+    const files = installer(w.hub);
+    w.hub.put('sha256sums.txt', sha(files.bootfs) + '  bootfs.bin\n' + sha(files.rootfs) + '  rootfs.img\n');
+    const device = await backedUp(w);
+    w.device.faults.spoilWrite = spoiled;
+    const result = await flasher.flash(device, { base: BASE });
+    assert.deepEqual(result.readBack, { bytes: 700000, of: 700000, environment: true });
+    assert.equal(w.device.writes, BOOT_CHUNKS + ROOT_CHUNKS + 1, 'that chunk was written twice');
+    flashed(w, files);
+    // Every chunk written was fetched back from storage afterwards.
+    for (let c = 0; c < BOOT_CHUNKS; c++) assert.ok(w.device.sectorReads[c * CHUNK_SECTORS] >= 1, 'boot chunk ' + c);
+    for (let c = 0; c < ROOT_CHUNKS; c++) assert.ok(w.device.sectorReads[ROOT_AT / 512 + c * CHUNK_SECTORS] >= 1, 'root chunk ' + c);
+  }
+
+  // After a stall, too: the second go at it is the one that goes wrong.
+  const w2 = world();
+  const files2 = installer(w2.hub);
+  const device2 = await backedUp(w2);
+  w2.device.faults.lostWrite = 9;
+  w2.device.faults.spoilWrite = 10;
+  await flasher.flash(device2, { base: BASE });
+  flashed(w2, files2);
+
+  // Storage that will not hold what it is given.
+  const w3 = world();
+  installer(w3.hub);
+  const device3 = await backedUp(w3);
+  w3.device.faults.spoilFrom = 9;
+  const error = await fails(flasher.flash(device3, { base: BASE }), 'verify');
   assert.match(error.message, /does not read back as written/);
   assert.equal(error.wrote, true);
+  assert.equal(w3.device.writes, 8 + 3, 'three goes at it, and no further');
+});
+
+test('flash: carried on, a chunk stored wrongly in that run is caught like any other', async () => {
+  const w = world();
+  const files = installer(w.hub);
+  let device = await backedUp(w);
+  w.device.faults.deadAtWrite = 12;
+  await fails(flasher.flash(device, { base: BASE }), 'lost');
+  const again = replug(w, { faults: { spoilWrite: 3 } });
+  device = await flasher.connect();
+  await flasher.flash(device, { base: BASE, reflash: true });
+  assert.equal(again.writes, BOOT_CHUNKS + ROOT_CHUNKS - 11 + 1);
+  flashed(w, files);
 });
 
 test('flash: a device that stops for good is carried on after a replug from where it got to', async () => {
@@ -1644,10 +1750,10 @@ test('flash: a note of progress that claims more than was ever written costs not
   w.device.faults.deadAtWrite = 12;
   await fails(flasher.flash(device, { base: BASE }), 'lost');
   // The note is made to say the whole of both images went across.
-  const note = JSON.parse(globalThis.localStorage.getItem('homie.flasher.flash'));
+  const note = noteKept();
   note.step = 3;
   note.offset = 0;
-  globalThis.localStorage.setItem('homie.flasher.flash', JSON.stringify(note));
+  keepNote(note);
   inner.forgetFlash();
   const again = replug(w);
   device = await flasher.connect();
@@ -1663,13 +1769,13 @@ test('flash: a stall while looking at what is in place does not lose the note of
   let device = await backedUp(w);
   w.device.faults.deadAtWrite = 12;
   await fails(flasher.flash(device, { base: BASE }), 'lost');
-  const before = JSON.parse(globalThis.localStorage.getItem('homie.flasher.flash'));
+  const before = noteKept();
   let again = replug(w, { faults: { deadAtSector: ROOT_AT / 512 + 2 * CHUNK_SECTORS } });
   device = await flasher.connect();
   const error = await fails(flasher.flash(device, { base: BASE, reflash: true }), 'lost');
   assert.equal(error.wrote, true);
   assert.equal(again.writes, 0);
-  const after = JSON.parse(globalThis.localStorage.getItem('homie.flasher.flash'));
+  const after = noteKept();
   assert.equal(after.step, before.step);
   assert.equal(after.offset, before.offset);
   again = replug(w);
@@ -1796,7 +1902,7 @@ test('flash: when the hub publishes sums, a bad image is found before anything i
     assert.match(error.message, /rootfs\.img .* Nothing was written/);
     assert.ok(!error.wrote);
     assert.equal(w2.device.writes, 0);
-    assert.equal(w2.device.commands.length, before);
+    assert.deepEqual(real(w2.device.commands.slice(before)), []);
   }
 });
 
@@ -2074,9 +2180,9 @@ test('flash: a note of progress that is not made of whole numbers is not used', 
   let device = await backedUp(w);
   w.device.faults.deadAtWrite = 12;
   await fails(flasher.flash(device, { base: BASE }), 'lost');
-  const note = JSON.parse(globalThis.localStorage.getItem('homie.flasher.flash'));
+  const note = noteKept();
   note.offset = String(note.offset);
-  globalThis.localStorage.setItem('homie.flasher.flash', JSON.stringify(note));
+  keepNote(note);
   const again = replug(w);
   device = await flasher.connect();
   const result = await flasher.flash(device, { base: BASE, reflash: true });
@@ -2142,11 +2248,11 @@ test('flash: a note that says nothing was changed does not make a Car Thing coun
   let device = await backedUp(w);
   w.device.faults.deadAtWrite = 12;
   await fails(flasher.flash(device, { base: BASE }), 'lost');
-  const note = JSON.parse(globalThis.localStorage.getItem('homie.flasher.flash'));
+  const note = noteKept();
 
   const w2 = world();
   installer(w2.hub);
-  globalThis.localStorage.setItem('homie.flasher.flash', JSON.stringify({ key: note.key, step: 1, offset: 0 }));
+  keepNote({ key: note.key, step: 1, offset: 0 });
   inner.forgetFlash();
   device = await backedUp(w2);
   const stop = new AbortController();
@@ -2161,9 +2267,9 @@ test('flash: one Car Thing\'s unfinished flash does not make another count as pa
   installer(w.hub);
   let device = await backedUp(w);
   const unit = unitOf(w.device);
-  w.device.faults.deadAtWrite = 12;
+  w.device.faults.deadAtWrite = 2;         // one chunk in: it can still be told apart, and its note names it
   await fails(flasher.flash(device, { base: BASE }), 'lost');
-  assert.equal(JSON.parse(globalThis.localStorage.getItem('homie.flasher.flash')).unit, unit);
+  assert.equal(noteKept().unit, unit);
 
   const other = otherUnit(w, 8);
   device = await flasher.connect();
@@ -2355,7 +2461,7 @@ test('flash: that a unit was begun on is on record before the first change, and 
   w.device.faults.deadAtWrite = 1;
   const first = await fails(flasher.flash(device, { base: BASE }), 'lost');
   assert.equal(first.wrote, true);
-  const note = JSON.parse(globalThis.localStorage.getItem('homie.flasher.flash'));
+  const note = noteKept();
   assert.equal(note.began, true);
   assert.equal(note.offset, 0);
   // Tried again on the same handle, which is beyond use: still part-written.
@@ -2382,6 +2488,467 @@ test('flash: that a unit was begun on is on record before the first change, and 
   assert.equal(result.resumedFrom, 0);
   assert.equal(again.writes, BOOT_CHUNKS + ROOT_CHUNKS);
   flashed(w2, files);
+});
+
+/* ---- what a walk over three pretend units found ---------------------------- */
+
+test('flash: a re-flash that was cut off leaves a note for a unit that could not be told apart, and no other unit inherits it', async () => {
+  const w = world();
+  installer(w.hub);
+  let device = await backedUp(w);
+  await flasher.flash(device, { base: BASE });                 // unit A, flashed
+  const again = replug(w, { faults: { deadAtWrite: 7 } });
+  device = await flasher.connect();
+  await fails(flasher.flash(device, { base: BASE, reflash: true }), 'lost');   // and its re-flash cut off
+  assert.equal(noteKept().unit, null);
+  assert.equal(again.writes, 6);
+
+  // A stock unit B, with its own backup: nothing of that is about it.
+  const other = otherUnit(w, 8);
+  device = await flasher.connect();
+  await flasher.backup(device, { folder: new fake.FakeFolder() });
+  const stop = new AbortController();
+  const stopped = await fails(flasher.flash(device, { base: BASE, signal: stop.signal,
+    onProgress: (p) => { if (p.step === 1) stop.abort(); } }), 'cancelled');
+  assert.equal(stopped.wrote, false);
+  assert.equal(other.writes, 0);
+  w.hub.put('meta.json', 'not what it should be');
+  const hub = await fails(flasher.flash(device, { base: BASE }), 'installer');
+  assert.equal(hub.wrote, false);
+  assert.equal(other.writes, 0);
+});
+
+test('flash: every failure says whether the Car Thing was changed, and says no when it knows it was not', async () => {
+  // Nothing on the page to flash on the strength of.
+  const w = world();
+  installer(w.hub);
+  let device = await flasher.connect();
+  assert.equal((await fails(flasher.flash(device, { base: BASE }), 'no-backup')).wrote, false);
+  // Unplugged before the flash began.
+  device = await backedUp(w);
+  w.bus.unplug(w.device);
+  const gone = await fails(flasher.flash(device, { base: BASE }), 'lost');
+  assert.equal(gone.wrote, false);
+  // No installer on the hub.
+  const w2 = world();
+  device = await backedUp(w2);
+  const none = await fails(flasher.flash(device, { base: BASE }), 'installer');
+  assert.equal(none.wrote, false);
+  assert.equal(w2.device.writes, 0);
+  // In the middle of something else.
+  const w3 = world();
+  installer(w3.hub);
+  device = await flasher.connect();
+  const running = flasher.backup(device, { folder: w3.folder });
+  assert.equal((await fails(flasher.flash(device, { base: BASE, reflash: true }), 'busy')).wrote, false);
+  await running;
+});
+
+test('backup: a unit this browser began to flash is not backed up as though it were untouched', async () => {
+  const w = world();
+  const files = installer(w.hub);
+  let device = await backedUp(w);
+  const sums = w.folder.text('sha256sums.txt');
+  w.device.faults.deadAtWrite = 2;        // one chunk in: its own partition table is still there
+  await fails(flasher.flash(device, { base: BASE }), 'lost');
+  inner.forgetBackups();                   // a new page
+  inner.forgetFlash();
+  const again = replug(w);
+  device = await flasher.connect();
+  const folder = new fake.FakeFolder();
+  const error = await fails(flasher.backup(device, { folder }), 'unsupported');
+  assert.equal(error.begun, true);
+  assert.equal(folder.files.has('homie-backup.json'), false);
+  await fails(flasher.flash(device, { base: BASE }), 'no-backup');
+
+  // Its real backup, pointed at again, is still its backup, and the install carries on.
+  await flasher.checkBackup(w.folder, { sums });
+  const result = await flasher.flash(device, { base: BASE });
+  assert.equal(result.matched, 'backup');
+  assert.equal(result.resumedFrom, 32768);
+  flashed(w, files);
+  assert.equal(again.writes, BOOT_CHUNKS + ROOT_CHUNKS - 1);
+});
+
+test('flash: a note never opens the way to a write', async () => {
+  // Begun, stopped before the installer's table went across, and then a new page with no backup on it.
+  const w = world();
+  const files = installer(w.hub);
+  let device = await backedUp(w);
+  const sums = w.folder.text('sha256sums.txt');
+  w.device.faults.deadAtWrite = 2;
+  await fails(flasher.flash(device, { base: BASE }), 'lost');
+  inner.forgetBackups();
+  inner.forgetFlash();
+  let again = replug(w);
+  device = await flasher.connect();
+  for (const reflash of [false, true]) {
+    const refused = await fails(flasher.flash(device, { base: BASE, reflash }), 'no-backup');
+    assert.equal(refused.begun, true, 'the note makes the refusal say what it is');
+    assert.ok(!refused.unmatched && !refused.otherUnit && !refused.unplaced);
+    assert.equal(refused.wrote, true);
+    assert.match(refused.message, /flash-panel\.sh/);
+    assert.equal(again.writes, 0);
+    assert.equal(again.memoryWrites, 0);
+  }
+  // Its own backup, shown again and matched in the ordinary way, is the way on.
+  await flasher.checkBackup(w.folder, { sums });
+  assert.equal((await flasher.flash(device, { base: BASE })).matched, 'backup');
+  flashed(w, files);
+
+  // The first change sent and never carried out: storage is still all original, and stays so.
+  const w2 = world();
+  installer(w2.hub);
+  device = await backedUp(w2);
+  const original = sha(w2.device.storage);
+  w2.device.faults.deadAtWrite = 1;
+  await fails(flasher.flash(device, { base: BASE }), 'lost');
+  assert.equal(sha(w2.device.storage), original);
+  assert.equal(noteKept().began, true, 'on record as begun on all the same');
+  inner.forgetBackups();
+  inner.forgetFlash();
+  again = replug(w2);
+  device = await flasher.connect();
+  assert.equal((await fails(flasher.flash(device, { base: BASE, reflash: true }), 'no-backup')).begun, true);
+  assert.equal(sha(again.storage), original);
+
+  // A note written by hand for a unit that was never touched: the same.
+  const w3 = world();
+  installer(w3.hub);
+  device = await flasher.connect();
+  keepNote({ key: 'anything', step: 0, offset: 1, unit: unitOf(w3.device) });
+  inner.forgetFlash();
+  assert.equal((await fails(flasher.flash(device, { base: BASE, reflash: true }), 'no-backup')).begun, true);
+  assert.equal(w3.device.writes, 0);
+  // And one that says nothing was changed says nothing about the unit at all.
+  keepNote({ key: 'anything', step: 1, offset: 0, unit: unitOf(w3.device) });
+  inner.forgetFlash();
+  const plain = await fails(flasher.flash(device, { base: BASE, reflash: true }), 'no-backup');
+  assert.equal(plain.otherUnit, true);
+  assert.equal(plain.wrote, false);
+  await flasher.backup(device, { folder: w3.folder });       // nor does it stop a backup
+});
+
+test('flash: with no backup on the page, only a unit holding this hub\'s installer\'s table, byte for byte, is written to', async () => {
+  // Flashed whole, then a new page: a re-flash needs no backup record, only to be asked for.
+  const w = world();
+  installer(w.hub);
+  let device = await backedUp(w);
+  await flasher.flash(device, { base: BASE });
+  inner.forgetBackups();
+  let again = replug(w);
+  device = await flasher.connect();
+  const asked = await fails(flasher.flash(device, { base: BASE }), 'no-backup');
+  assert.equal(asked.unmatched, true);
+  assert.equal(again.memoryWrites, 0, 'nothing was sent to its memory just to say what it is');
+  const second = await flasher.flash(device, { base: BASE, reflash: true });
+  assert.equal(second.matched, 'reflash');
+  assert.equal(again.writes, BOOT_CHUNKS + ROOT_CHUNKS);
+
+  // The same table but for one size in it; the same with an entry more; another firmware's; this hub's
+  // installer's with nothing after its first entry; its names garbled: none of them.
+  const altered = (change) => (unit) => { change(unit.storage); };
+  const table = (entries) => altered((storage) => storage.set(fake.partitionTable(entries), TABLE_AT));
+  const cases = {
+    'one size different': table(INSTALLER_ENTRIES.map((e) => (e.name === 'env' ? Object.assign({}, e, { size: 128 * 512 }) : e))),
+    'an entry more': table(INSTALLER_ENTRIES.concat([{ name: 'extra', offset: 700 * 512, size: 512 }])),
+    'another firmware': table([{ name: 'bootloader', offset: 0, size: 64 * 512 }, { name: 'rootfs', offset: 1024 * 512, size: 4096 * 512 }]),
+    'only its first entry left': altered((storage) => storage.fill(0, TABLE_AT + 24 + 40, TABLE_AT + 24 + 4 * 40)),
+    'names garbled': altered((storage) => { for (let i = 1; i < 4; i++) storage[TABLE_AT + 24 + i * 40] ^= 0x80; })
+  };
+  for (const name of Object.keys(cases)) {
+    again = replug(w);
+    cases[name](again);
+    device = await flasher.connect();
+    for (const reflash of [false, true]) {
+      const error = await fails(flasher.flash(device, { base: BASE, reflash }), 'no-backup');
+      assert.equal(error.unplaced, true, name);
+      assert.match(error.message, /flash-panel\.sh/);
+    }
+    assert.equal(again.writes, 0, name);
+    await fails(flasher.backup(device, { folder: new fake.FakeFolder() }), 'unsupported');
+  }
+});
+
+test('a partition table is only one if every entry in it is well formed', () => {
+  const sized = (table) => { const out = new Uint8Array(3 * 512); out.set(table); return out; };
+  const good = fake.partitionTable(INSTALLER_ENTRIES);
+  assert.equal(inner.readTable(sized(good)).length, 4);
+  // Its sum covers the first entry alone, so the rest are looked at one by one.
+  const emptied = good.slice();
+  emptied.fill(0, 24 + 40, 24 + 4 * 40);
+  assert.equal(inner.readTable(sized(emptied)), null, 'entries with no name');
+  const garbled = good.slice();
+  garbled[24 + 2 * 40] ^= 0x80;
+  assert.equal(inner.readTable(sized(garbled)), null, 'a name that is not one');
+  const trailing = good.slice();
+  trailing[24 + 40 + 15] = 0x41;
+  assert.equal(inner.readTable(sized(trailing)), null, 'something after a name\'s end');
+  assert.equal(inner.readTable(sized(fake.partitionTable(INSTALLER_ENTRIES.concat([INSTALLER_ENTRIES[2]])))), null, 'a name used twice');
+});
+
+test('flash: a unit with no partition table is refused without the hub being asked for anything', async () => {
+  const w = world({ device: { noTable: true } });      // and no installer on the hub at all
+  const device = await flasher.connect();
+  const error = await fails(flasher.flash(device, { base: BASE, reflash: true }), 'no-backup');
+  assert.equal(error.unplaced, true);
+  assert.match(error.message, /does not hold a partition table/);
+  assert.equal(w.hub.requests.length, 0);
+  assert.equal(w.device.memoryWrites, 0);
+});
+
+test('flash: a stock table damaged past its first entry does not pass for anything else', async () => {
+  // All its original software there, nothing begun, no backup on the page. Its table's sum only covers the first entry.
+  const damage = {
+    'everything after the first entry zeroed': (storage) => storage.fill(0, TABLE_AT + 24 + 40, TABLE_AT + 24 + 17 * 40),
+    'the names of the original software garbled': (storage) => {
+      stockEntries().forEach((entry, index) => { if (index > 0 && index < 8) storage[TABLE_AT + 24 + index * 40] ^= 0x80; });
+    },
+    'those names changed to other good ones': (storage) => {
+      stockEntries().forEach((entry, index) => { if (index > 0) storage[TABLE_AT + 24 + index * 40] = 0x7a; });   // "z..."
+    }
+  };
+  for (const name of Object.keys(damage)) {
+    const w = world();
+    installer(w.hub);
+    damage[name](w.device.storage);
+    const before = sha(w.device.storage);
+    const device = await flasher.connect();
+    for (const reflash of [false, true]) {
+      const error = await fails(flasher.flash(device, { base: BASE, reflash }), 'no-backup');
+      assert.equal(error.unplaced, true, name);
+      assert.equal(error.wrote, false);
+    }
+    assert.equal(w.device.writes, 0, name);
+    assert.equal(sha(w.device.storage), before);
+    // And backup() does not call it a unit with nothing original left.
+    const refused = await fails(flasher.backup(device, { folder: w.folder }), 'unsupported');
+    assert.equal(refused.unplaced, true, name);
+    assert.ok(!refused.unmatched);
+  }
+});
+
+test('flash: the table that lets a re-flash through is read again with care, and an installer that carries a stock table lets nothing through', async () => {
+  const w = world();
+  installer(w.hub);
+  let device = await backedUp(w);
+  await flasher.flash(device, { base: BASE });
+  inner.forgetBackups();
+  // On the careful reading the device's fetch does nothing, whatever it answers.
+  const again = replug(w);
+  const obey = again.obey.bind(again);
+  let looks = 0;
+  again.obey = (line) => (new RegExp('^amlmmc read 1 \\S+ 0x' + (TABLE_AT / 512).toString(16) + ' ').test(line) && ++looks > 1 ? true : obey(line));
+  device = await flasher.connect();
+  const error = await fails(flasher.flash(device, { base: BASE, reflash: true }), 'verify');
+  assert.match(error.message, /nothing is written/);
+  assert.equal(error.wrote, false);
+  assert.ok(looks >= 2);
+  assert.equal(again.writes, 0);
+
+  // A hub whose installer carries the original table: a unit holding that table is a stock unit, and needs its backup.
+  const w2 = world();
+  const bootfs = fake.noise(100000, 21);
+  bootfs.set(fake.partitionTable(stockEntries()), TABLE_AT);
+  installer(w2.hub);
+  w2.hub.put('bootfs.bin', bootfs);
+  device = await flasher.connect();
+  const stock = await fails(flasher.flash(device, { base: BASE, reflash: true }), 'no-backup');
+  assert.equal(stock.otherUnit, true);
+  assert.equal(w2.device.writes, 0);
+});
+
+test('flash: the startup settings are read back after they are saved', async () => {
+  // A byte wrong on its way to storage, or a setting saved wrong with a good sum: given again and saved again.
+  for (const fault of ['spoilEnv', 'wrongEnv']) {
+    const w = world();
+    const files = installer(w.hub);
+    const device = await backedUp(w);
+    w.device.faults[fault] = 1;
+    const result = await flasher.flash(device, { base: BASE });
+    assert.equal(result.readBack.environment, true, fault);
+    assert.equal(w.device.envSaved, 2, fault);
+    assert.equal(w.device.env.bootcmd, 'run homie_boot');
+    flashed(w, files);
+  }
+  // Wrong every time: the flash does not end well.
+  const w2 = world();
+  installer(w2.hub);
+  const device2 = await backedUp(w2);
+  w2.device.faults.spoilEnv = 9;
+  const error = await fails(flasher.flash(device2, { base: BASE }), 'verify');
+  assert.match(error.message, /startup settings .* do not read back/);
+  assert.equal(error.wrote, true);
+  assert.equal(w2.device.envSaved, 3);
+  // An installer that saves none says so in what it counted.
+  const w3 = world();
+  installer(w3.hub, { steps: [
+    { type: 'bulkcmd', value: 'amlmmc key' },
+    { type: 'writeLargeMemory', value: { address: 0, data: { filePath: 'bootfs.bin' }, blockLength: 4096 } }] });
+  const bare = await flasher.flash(await backedUp(w3), { base: BASE });
+  assert.deepEqual(bare.readBack, { bytes: 100000, of: 100000, environment: null });
+});
+
+test('flash: one unit\'s flash never loses another\'s note', async () => {
+  const w = world();
+  installer(w.hub);
+  let device = await backedUp(w);
+  const unitA = unitOf(w.device);
+  w.device.faults.deadAtWrite = 2;         // unit A: begun, still to be told apart
+  await fails(flasher.flash(device, { base: BASE }), 'lost');
+  assert.equal(noteKept().unit, unitA);
+
+  // A panel flashed long ago is flashed again, whole: it has no fingerprint, and does not take A's note for its own.
+  const panel = otherUnit(w, 6);
+  panel.storage.set(installerTable(), TABLE_AT);
+  device = await flasher.connect();
+  await flasher.flash(device, { base: BASE, reflash: true });
+  assert.deepEqual(notesKept().map((note) => note.unit), [unitA]);
+  // Nor when its own re-flash is cut off.
+  const cut = otherUnit(w, 7, { faults: { deadAtWrite: 6 } });
+  cut.storage.set(installerTable(), TABLE_AT);
+  device = await flasher.connect();
+  await fails(flasher.flash(device, { base: BASE, reflash: true }), 'lost');
+  assert.deepEqual(notesKept().map((note) => note.unit).sort(), [null, unitA].sort());
+
+  // However many units are on record, none is dropped to make room.
+  const many = notesKept();
+  for (let i = 0; i < 20; i++) many.push({ id: 'u' + i, key: 'k', step: 1, offset: 512, unit: 'unit-' + i, began: true, at: i });
+  globalThis.localStorage.setItem('homie.flasher.flash', JSON.stringify(many));
+  inner.forgetFlash();
+  const fresh = otherUnit(w, 9);
+  device = await flasher.connect();
+  await flasher.backup(device, { folder: new fake.FakeFolder() });
+  // While it is being flashed another tab leaves a note, and removes one.
+  const honest = globalThis.fetch;
+  let meddled = false;
+  globalThis.fetch = (url, options) => {
+    if (!meddled && /rootfs/.test(url) && options && options.headers && options.headers.Range && fresh.writes > 2) {
+      meddled = true;
+      const now = notesKept().filter((note) => note.unit !== 'unit-3');
+      now.push({ id: 'tab2', key: 'k', step: 2, offset: 1024, unit: 'from-the-other-tab', began: true, at: 99 });
+      globalThis.localStorage.setItem('homie.flasher.flash', JSON.stringify(now));
+    }
+    return honest(url, options);
+  };
+  await flasher.flash(device, { base: BASE });
+  globalThis.fetch = honest;
+  assert.equal(meddled, true);
+  const left = notesKept().map((note) => note.unit);
+  assert.equal(left.length, 2 + 20 - 1 + 1, 'all of them, less the one the other tab removed, plus the one it left');
+  assert.ok(left.includes('from-the-other-tab'));
+  assert.ok(!left.includes('unit-3'), 'what the other tab removed is not brought back');
+  assert.ok(left.includes(unitA));
+});
+
+test('flash: once the installer\'s table has gone across, a unit\'s note stops naming it', async () => {
+  const w = world();
+  installer(w.hub);
+  let device = await backedUp(w);
+  const unit = unitOf(w.device);
+  w.device.faults.deadAtWrite = 3;         // two chunks acknowledged: the third, which holds the table, was in hand
+  await fails(flasher.flash(device, { base: BASE }), 'lost');
+  assert.equal(noteKept().unit, unit, 'not yet: it may still be told apart');
+  const w2 = world();
+  installer(w2.hub);
+  device = await backedUp(w2);
+  w2.device.faults.deadAtWrite = 4;        // the chunk with the table acknowledged
+  await fails(flasher.flash(device, { base: BASE }), 'lost');
+  assert.equal(noteKept().unit, null);
+});
+
+test('flash: each Car Thing begun on keeps its own note', async () => {
+  const w = world();
+  installer(w.hub);
+  let device = await backedUp(w);
+  const first = w.device;
+  w.device.faults.deadAtWrite = 2;         // unit A: begun, and left
+  await fails(flasher.flash(device, { base: BASE }), 'lost');
+
+  const other = otherUnit(w, 8);           // unit B: backed up and flashed whole
+  device = await flasher.connect();
+  await flasher.backup(device, { folder: new fake.FakeFolder() });
+  await flasher.flash(device, { base: BASE });
+  assert.equal(notesKept().length, 1, 'B\'s is gone, A\'s is still there');
+
+  const third = otherUnit(w, 9, { faults: { deadAtWrite: 5 } });   // unit C: begun, and left too
+  device = await flasher.connect();
+  await flasher.backup(device, { folder: new fake.FakeFolder() });
+  await fails(flasher.flash(device, { base: BASE }), 'lost');
+  assert.equal(notesKept().length, 2, 'one for A and one for C');
+  assert.notEqual(notesKept()[0].unit, notesKept()[1].unit);
+
+  // A again: it is still on record as begun on.
+  w.bus.unplug(third);
+  const again = new fake.FakeCarThing({ stage: 'burn', shared: {
+    layout: first.layout, storage: first.storage, env: first.env, reserved: first.reserved, keys: first.keys } });
+  w.bus.plug(again);
+  w.bus.pick = again;
+  w.device = again;
+  device = await flasher.connect();
+  w.hub.put('meta.json', 'not what it should be');
+  const error = await fails(flasher.flash(device, { base: BASE }), 'installer');
+  assert.equal(error.wrote, true);
+});
+
+test('backup: a folder that holds both a finished backup and a note of an unfinished one is left alone', async () => {
+  const w = world();
+  const device = await backedUp(w);
+  const before = sha(w.folder.bytes('data.ext4'));
+  w.folder.files.set('homie-backup.incomplete', new TextEncoder().encode(JSON.stringify({
+    kind: 'homie-carthing-backup-progress', format: 1, anchor: null, records: {}, flight: null })));
+  await fails(flasher.backup(device, { folder: w.folder, startOver: true }), 'exists');
+  assert.equal(sha(w.folder.bytes('data.ext4')), before);
+  assert.equal(w.folder.files.has('homie-backup.json'), true);
+});
+
+test('flash: a panel that is whole and only being flashed again can still be left as it is', async () => {
+  const w = world();
+  const files = installer(w.hub);
+  let device = await backedUp(w);
+  await flasher.flash(device, { base: BASE });
+  const again = replug(w);
+  device = await flasher.connect();
+  // Stopped before the first chunk: nothing sent, nothing said about a part-written unit, no note left.
+  const stop = new AbortController();
+  const stopped = await fails(flasher.flash(device, { base: BASE, reflash: true, signal: stop.signal,
+    onProgress: (p) => { if (p.step === 1) stop.abort(); } }), 'cancelled');
+  assert.equal(stopped.wrote, false);
+  assert.equal(again.writes, 0);
+  assert.equal(notesKept().length, 0);
+  // The hub failing before the first chunk: the same.
+  w.hub.files.delete('rootfs.img');
+  const hub = await fails(flasher.flash(device, { base: BASE, reflash: true }), 'installer');
+  assert.equal(hub.wrote, false);
+  flashed(w, files);
+});
+
+test('flash: answers that fell out of step while the hub was being asked are found before the first write', async () => {
+  const w = world();
+  installer(w.hub);
+  const device = await backedUp(w);
+  // While the hub is consulted, a stray answer turns up in the device's queue.
+  const honest = globalThis.fetch;
+  let strayed = false;
+  globalThis.fetch = (url, options) => {
+    if (!strayed && /rootfs/.test(url)) { strayed = true; w.device.push(fake.FakeCarThing.reply(true)); }
+    return honest(url, options);
+  };
+  const error = await fails(flasher.flash(device, { base: BASE }), 'lost');
+  assert.equal(strayed, true);
+  assert.equal(error.outOfStep, true);
+  assert.equal(error.wrote, false);
+  assert.equal(w.device.writes, 0);
+  assert.equal(w.device.memoryWrites, 0);
+});
+
+test('flash: a Car Thing that started up normally is told so, not flashed', async () => {
+  const w = world({ device: { stage: 'normal' } });
+  installer(w.hub);
+  const device = await flasher.connect();
+  const error = await fails(flasher.flash(device, { base: BASE, reflash: true }), 'unsupported');
+  assert.match(error.message, /started up normally/);
+  assert.equal(error.wrote, false);
 });
 
 /*
