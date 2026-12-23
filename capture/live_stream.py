@@ -18,7 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # MP3 can be joined mid-stream: every frame carries its own header.
 ENCODE = ["-c:a", "libmp3lame", "-b:a", "320k", "-write_xing", "0", "-f", "mp3"]
-TONE = "-re -f lavfi -i sine=frequency=440:beep_factor=2:sample_rate=48000"
+# ffmpeg's sine is quiet on its own; three times louder is easy to hear on a speaker.
+TONE = "-re -f lavfi -i sine=frequency=440:beep_factor=2:sample_rate=48000,volume=3"
 
 listeners = set()
 lock = threading.Lock()
