@@ -1,0 +1,19 @@
+# What a build of hub/Dockerfile may see. The build runs from the repository
+# root, which on a working machine also holds things that must never end up
+# in an image: stock firmware backups, signing keys, per-home settings.
+# So everything is left out, and only what the hub's image needs is let in.
+*
+
+!hub/requirements.txt
+!hub/docker-entrypoint.sh
+!hub/homie_hub
+!ui
+
+# Tools for working on the pages (a pretend hub, a pretend Car Thing, tests).
+ui/dev
+# Notes for people reading the source.
+ui/**/README.md
+
+**/__pycache__
+**/*.pyc
+**/.DS_Store

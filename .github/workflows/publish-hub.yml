@@ -1,0 +1,154 @@
+# Publishes the hub's container image to the GitHub container registry, as
+# ghcr.io/<owner>/homie-hub, for amd64 and arm64. hub/compose.yaml pulls it,
+# so this is what lets somebody run Homie without a copy of the repository.
+#
+# It runs in two cases, and never for a pull request:
+#
+#   A version tag is pushed (v0.1.0). The tag has to say what the hub says
+#   in hub/homie_hub/__init__.py, so the version in an image's name and the
+#   one its health check reports are always the same. Raise __version__,
+#   merge, then tag that commit.
+#
+#   Somebody starts it by hand (Actions, "Publish the hub image", "Run
+#   workflow"), from main or from a version tag. It publishes the version
+#   the code at that point says. This is for putting a version out again,
+#   say to pick up fixes in the Python base image. Any other branch is
+#   refused, so a published version is always code that reached main.
+#
+# Tags: the version (0.1.0) every time, and "latest" as well unless the
+# version is a pre-release (0.2.0-rc1) or a by-hand run unticked it.
+#
+# Before anything is published the image is built for this machine, started
+# and checked (scripts/check-hub-image.sh). If that fails nothing is pushed.
+#
+# The first run creates the package, and GitHub creates packages private.
+# See "Publishing the hub image" in docs/guide/hub.md for the one setting to
+# change afterwards.
+name: Publish the hub image
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      latest:
+        description: Also move "latest" to this build
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# One publish at a time, and one that has started is left to finish.
+concurrency:
+  group: publish-hub
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: Hub image
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # To push the image. Nothing else in the repository can be written.
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the name and the tags
+        id: plan
+        env:
+          OWNER: ${{ github.repository_owner }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          WANT_LATEST: ${{ inputs.latest }}
+        run: |
+          # A registry name is lower case; an owner's name need not be.
+          image="ghcr.io/$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')/homie-hub"
+
+          in_code="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' hub/homie_hub/__init__.py)"
+          if ! [[ "$in_code" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::hub/homie_hub/__init__.py does not give a version like 0.1.0 or 0.2.0-rc1 (found '$in_code')."
+            exit 1
+          fi
+
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            if [ "$GITHUB_REF_NAME" != "v$in_code" ]; then
+              echo "::error::The tag is $GITHUB_REF_NAME but the hub at that commit says it is version $in_code. Raise __version__ in hub/homie_hub/__init__.py, merge that, and tag the merged commit v<that version>."
+              exit 1
+            fi
+          elif [ "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ]; then
+            echo "::error::Run this from $DEFAULT_BRANCH or from a version tag, not from $GITHUB_REF_NAME."
+            exit 1
+          fi
+
+          latest=yes
+          case "$in_code" in *-*) latest=no ;; esac
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$WANT_LATEST" != "true" ]; then
+            latest=no
+          fi
+
+          {
+            echo "image=$image"
+            echo "version=$in_code"
+            echo "tags<<END"
+            echo "$image:$in_code"
+            if [ "$latest" = "yes" ]; then echo "$image:latest"; fi
+            echo "END"
+          } >> "$GITHUB_OUTPUT"
+
+      # arm64 is built on this amd64 machine by emulation.
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build the image for this machine
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: hub/Dockerfile
+          platforms: linux/amd64
+          load: true
+          provenance: false
+          tags: homie-hub:check
+
+      - name: Start it and check it
+        run: ./scripts/check-hub-image.sh homie-hub:check
+
+      - name: Sign in to the registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The amd64 half comes from the build above; only arm64 is new work.
+      # No provenance record is attached: it adds a second kind of entry to
+      # the image's index, and this image has to pull on the older Docker
+      # that NAS boxes run.
+      - name: Build for amd64 and arm64, and publish
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: hub/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: ${{ steps.plan.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.plan.outputs.version }}
+
+      - name: Say what was published
+        env:
+          TAGS: ${{ steps.plan.outputs.tags }}
+        run: |
+          {
+            echo "Published for amd64 and arm64:"
+            echo
+            echo '```'
+            echo "$TAGS"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -8,10 +8,13 @@ one home. Expect to find new ones.
 
 | What you see | What it means | What to do |
 |---|---|---|
-| `required variable MA_TOKEN is missing a value` | The compose file refuses every command until a token is set. | For the very first start, see step 3 of [Start the hub](hub.md). After that, put the token in `hub/.env`. |
+| Pulling `homie-hub` fails with `denied` or `not found` | The hub's image is not published, or is still private. | Build it yourself: see "Building it yourself" in [Start the hub](hub.md). |
+| `homie-hub` keeps restarting, and its log says "MA_TOKEN is not set" | The hub has no access token for Music Assistant yet. | Put the token in `.env` beside `compose.yaml`, then `docker compose up -d`. See step 5 of [Start the hub](hub.md). |
 | The `music-assistant` container never appears | On some NAS systems Docker will not create a missing data folder. | Make `data/music-assistant` and `data/firmware` first. |
-| Music Assistant stops with "address already in use" | Port 8095 is taken on the server. | The fix is written at the bottom of `hub/compose.yaml`. |
-| The health check says `"musicAssistant": false` | The hub cannot sign in to Music Assistant. | Check the token in `hub/.env` and that Music Assistant is running, then `docker compose up -d homie-hub`. |
+| Music Assistant stops with "address already in use" | Port 8095 is taken on the server. | The fix is written at the bottom of `compose.yaml`. |
+| The health check says `"musicAssistant": false` | The hub cannot sign in to Music Assistant. | Check the token in `.env` and that Music Assistant is running, then `docker compose up -d homie-hub`. |
+| Other devices cannot open the hub, but `curl` on the server can | A firewall on the server. With the server's own network, Docker opens no ports for you. | Let the home network reach ports 8380 and 8095. |
+| No speakers in Music Assistant, on a Mac or Windows | Docker Desktop keeps containers where the home network's announcements do not reach. | Use a Linux server or a NAS. See "The network" in [Start the hub](hub.md). |
 | A speaker is missing from the list | Homie offers the speakers Music Assistant reports. | Check it in Music Assistant first. Check it is not named in `HOMIE_HIDE`. |
 | "That one wouldn't start. Try again or pick another." | The speaker did not begin playing within 25 seconds. | Try the same thing in Music Assistant itself. |
 | The voice button is greyed with "needs an https address" | Browsers only allow the microphone on https or `localhost`. | See [Open the hub](open-the-hub.md). |
