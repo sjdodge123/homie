@@ -3,9 +3,9 @@
  * walked through with no Car Thing, no cable and no WebUSB. It touches no
  * device and writes no file: it only waits, counts and reports.
  *
- * The real engine is to live in js/flasher.js and has the same shape. This
- * file installs itself as Homie.flasher only when there is no real engine
- * loaded before it, or when the address asks for it (?flasher=mock).
+ * The real engine is js/flasher.js and this has the same shape. This file
+ * installs itself as Homie.flasher only when there is no real engine loaded
+ * before it, or when the address asks for it (?flasher=mock).
  *
  * The shape both have (js/flasher.js has the full account, and more calls
  * than the flow uses):
@@ -23,24 +23,75 @@
  *                               call then rejects with 'reconnect': call it
  *                               again from another click. onStatus hears
  *                               'opening', 'starting', 'restarting', 'ready'
- *   .backup(device, { folder, onProgress, signal })
+ *   .backup(device, { folder, onProgress, onStatus, startOver, signal })
  *                               copies the stock firmware into the folder,
- *                               checks it, and resolves to { parts, bytes }.
+ *                               checks it, and resolves to { parts, bytes,
+ *                               unit, resumed, carried, chunked, recovered }.
  *                               onProgress gets { part, parts, done, total,
- *                               name, phase }: done and total are bytes of
- *                               the whole backup, phase is 'read' or 'check'.
- *                               Aborting signal stops it ('cancelled')
- *   .flash(device, { base, onProgress })
- *                               runs the installer's steps from base.
- *                               onProgress gets { step, steps, label, done,
- *                               total, stepDone, stepTotal }: done and total
- *                               are bytes of the whole install
+ *                               name, phase, partDone, partTotal }: done and
+ *                               total are bytes of the whole backup, phase
+ *                               is 'read' or 'check'. Aborting signal stops
+ *                               it ('cancelled').
+ *                               A link that stalls is first tried again by
+ *                               the engine itself: onStatus hears 'stalled'
+ *                               { what }, then 'recovered' { times, how }
+ *                               and 'chunked' (from here on it works in
+ *                               small pieces, slower). Only if the Car Thing
+ *                               cannot be roused does it reject with 'lost'.
+ *                               How far it got is noted with the folder, so
+ *                               calling it again with the same folder
+ *                               carries on, even after the page was
+ *                               reloaded: onStatus hears 'kept' { files,
+ *                               bytes }. If the Car Thing plugged in is not
+ *                               the one that unfinished backup was reading,
+ *                               or has started up normally since, it
+ *                               rejects with 'changed' (startOver: true on
+ *                               the error) and throws nothing away;
+ *                               startOver: true begins afresh. 'lost' and
+ *                               'changed' carry kept: { files, of, bytes,
+ *                               file }: what a later try will carry on from
+ *   .backupProgress(folder)     the same figures for a folder, before
+ *                               anything is connected; null when there is
+ *                               nothing in it to carry on from
+ *   .checkBackup(folder, { onProgress })
+ *                               how a page points at a backup made before it
+ *                               was loaded: reads the folder and, if it is
+ *                               whole, counts it as a backup on this page.
+ *                               Resolves { parts, bytes, checksums, unit }
+ *   .flash(device, { base, reflash, resume, onProgress, onStatus })
+ *                               runs the installer's steps from base, once
+ *                               it has settled that a backup of this very
+ *                               Car Thing is at hand: one made over this
+ *                               connection is enough ('session'); otherwise
+ *                               it reads what tells units apart (reported as
+ *                               step 0) and looks among the backups made on
+ *                               this page ('backup'). No match rejects with
+ *                               'no-backup' and otherUnit: true (a different
+ *                               Car Thing, its own software intact) or
+ *                               unmatched: true (nothing left to match, as
+ *                               after an install). reflash: true gets past
+ *                               unmatched only ('reflash'). onProgress gets
+ *                               { step, steps, label, done, total, stepDone,
+ *                               stepTotal }; resolves { steps, bytes,
+ *                               matched, resumedFrom, recovered }.
+ *                               A write that stalls is tried again by the
+ *                               engine: onStatus hears 'stalled', then
+ *                               'recovered'. If the Car Thing cannot be
+ *                               roused it rejects with 'lost' and wrote:
+ *                               true, and the next call (reflash: true, the
+ *                               unit being part-written by then) carries on
+ *                               from where it stopped, even after the page
+ *                               was reloaded: onStatus hears 'checking'
+ *                               (progress step 0, "Checking what was written
+ *                               before"), then 'kept' { step, bytes } or
+ *                               'restarting'. resume: false writes it all
+ *                               again
  *   .disconnect(device)         lets go of the device
  *
  * Failures reject with an Error whose code is 'cancelled', 'lost', 'busy',
- * 'unsupported', 'verify' or 'reconnect' (the real engine has a few more),
- * with replug: true when only unplugging and USB mode again will do, and
- * wrote: true when an install had begun.
+ * 'unsupported', 'verify', 'reconnect', 'no-backup', 'changed' or 'installer'
+ * (the real engine has a few more), with replug: true when only unplugging
+ * and USB mode again will do, and wrote: true when an install had begun.
  *
  * Only this pretend one has:
  *
@@ -50,24 +101,40 @@
  *                               with a few words for each, for the flow's
  *                               rehearsal switches
  *
+ * It keeps a pretend desk of Car Things. Each is 'stock' (its own software
+ * on it), 'partial' (an install stopped part-way) or 'homie' (installed),
+ * and the engine remembers which of them have been backed up on this page,
+ * as the real one does.
+ *
  * What it can act out (the settings):
  *
  *   support   'ok' | 'insecure' | 'no-webusb' | 'real' (really look at this
  *             browser, as the real engine would). Also 'no-files' and
- *             'no-installer': with a real engine the flow finds those two
- *             out for itself, so here they only show their screens
- *   connect   'burn' | 'normal' | 'unknown' | 'cancelled' | 'busy' | 'lost' |
- *             'other' (a different Car Thing from last time, in USB mode)
- *   ids       'no': a device carries no id, so nothing can tell one Car
- *             Thing from another (as the real engine is today). 'yes': each
- *             pretend Car Thing has its own id
+ *             'no-installer': with a real engine the flow finds 'no-installer'
+ *             out for itself, so here it only shows its screen
+ *   connect   what is picked in the chooser next:
+ *             'burn'    the same Car Thing as last time, in USB mode
+ *             'other'   a different Car Thing, never backed up, in USB mode
+ *             'homie'   a different Car Thing that already runs Homie
+ *             'woke'    the same Car Thing, but it has started up normally
+ *                       since it was last here (its screen lit), which
+ *                       changes what is on it
+ *             'normal'  a Car Thing that is not in USB mode
+ *             'unknown' a device that does not answer
+ *             'cancelled' | 'busy' | 'lost'
  *   twice     true: as with a real Car Thing, the first pick after plugging
  *             in restarts it and rejects with 'reconnect', and the second
  *             pick connects. false: one pick is enough
- *   backup    'ok' | 'lost' (the cable drops part-way) | 'verify' (it
- *             finishes and then fails its check) | 'busy'
- *   flash     'ok' | 'lost' | 'verify' | 'refused' (it will not start, and
- *             says that nothing was written: wrote is false)
+ *   backup    'ok' | 'stall' (the link stops part-way, the engine rouses
+ *             it and carries on more carefully) | 'lost' (the link stops and
+ *             will not be roused: it has to be plugged in again, and the
+ *             copy can then be carried on with) | 'verify' (it finishes and
+ *             then fails its check) | 'busy'
+ *   flash     'ok' | 'stall' (the link stops, the engine rouses it and goes
+ *             on) | 'lost' (the link stops and will not be roused: plug it
+ *             in again, and the install carries on) | 'verify' | 'refused'
+ *             (it will not start, and says that nothing was written: wrote
+ *             is false)
  *   pace      'quick' (a few seconds each) | 'demo' (under a minute each) |
  *             'real' (about eight minutes to back up, eleven to install)
  *   failAt    how far through a run that fails gets, 0 to 1
@@ -84,9 +151,10 @@
   var MB = 1024 * 1024;
   var TICK_MS = 250;
 
-  /* The parts of a pretend backup, a few gigabytes in all. The number of
-     parts and their sizes are invented: nothing should count on them. */
-  var PART_MB = [4, 64, 8, 4, 4, 8, 16, 16, 32, 32, 1, 1, 516, 516, 256, 128, 1980];
+  /* The parts of a pretend backup, a few gigabytes in all: the start of
+     storage, then the partitions. The number of parts and their sizes are
+     invented: nothing should count on them. */
+  var PART_MB = [172, 4, 64, 8, 4, 4, 8, 16, 16, 32, 32, 1, 1, 516, 516, 256, 128, 1980];
 
   /* The installer's steps, in the order its meta.json lists them. */
   var STEPS = [
@@ -98,22 +166,49 @@
   ];
 
   var PACE = {
-    quick: { chooser: 300, backup: 4000, flash: 6000 },
-    demo: { chooser: 1200, backup: 25000, flash: 40000 },
-    real: { chooser: 2500, backup: 480000, flash: 660000 }
+    quick: { chooser: 300, backup: 4000, flash: 6000, match: 1500, stall: 1500 },
+    demo: { chooser: 1200, backup: 25000, flash: 40000, match: 5000, stall: 4000 },
+    real: { chooser: 2500, backup: 480000, flash: 660000, match: 20000, stall: 15000 }
   };
 
   var CHOICES = {
     support: [['ok', 'ready'], ['insecure', 'not a secure address'], ['no-webusb', 'no USB in this browser'],
       ['no-files', 'nowhere to save the copy'], ['no-installer', 'no installer on the hub'], ['real', 'really check this browser']],
-    connect: [['burn', 'a Car Thing in USB mode'], ['other', 'a different Car Thing, in USB mode'], ['normal', 'a Car Thing not in USB mode'], ['unknown', 'a device that does not answer'],
+    connect: [['burn', 'the same Car Thing, in USB mode'], ['other', 'a different Car Thing, in USB mode'], ['homie', 'one that already runs Homie'],
+      ['woke', 'the same one, but it has started up since'], ['normal', 'a Car Thing not in USB mode'], ['unknown', 'a device that does not answer'],
       ['cancelled', 'the chooser is closed'], ['busy', 'something else is using it'], ['lost', 'it drops off the cable']],
-    backup: [['ok', 'works'], ['lost', 'the cable drops part-way'], ['verify', 'fails its check'], ['busy', 'something else is using it']],
-    flash: [['ok', 'works'], ['lost', 'the cable drops part-way'], ['verify', 'fails its check'], ['refused', 'will not start']],
-    ids: [['no', 'no, as the real engine today'], ['yes', 'yes']],
+    backup: [['ok', 'works'], ['stall', 'the link hiccups and recovers'], ['lost', 'the link stops: plug it in again'],
+      ['verify', 'fails its check'], ['busy', 'something else is using it']],
+    flash: [['ok', 'works'], ['stall', 'the link hiccups and recovers'], ['lost', 'the link stops: plug it in again'],
+      ['verify', 'fails its check'], ['refused', 'will not start']],
     pace: [['quick', 'a few seconds'], ['demo', 'under a minute'], ['real', 'as slow as the real thing']]
   };
   var WORKING = { connect: 'burn', backup: 'ok', flash: 'ok' };
+
+  /* How far an unfinished pretend backup got, kept where a reload of the
+     page does not lose it, as the real engine keeps a note in the folder. */
+  var NOTE = 'homie.flasher-mock.unfinished';
+  var CARRY = 64 * MB;   // a later try reads at most this much again
+  function readNote() {
+    try { return JSON.parse(window.sessionStorage.getItem(NOTE) || 'null'); } catch (e) { return null; }
+  }
+  function writeNote(value) {
+    try {
+      if (value) window.sessionStorage.setItem(NOTE, JSON.stringify(value));
+      else window.sessionStorage.removeItem(NOTE);
+    } catch (e) { /* this page load only, then */ }
+  }
+  /* The pretend desk, kept the same way: which Car Things there are and
+     what state each is in, the folders that hold a finished backup, and how
+     far an install that stopped had got. */
+  var DESK = 'homie.flasher-mock.desk';
+  function readDesk() {
+    try { return JSON.parse(window.sessionStorage.getItem(DESK) || 'null'); } catch (e) { return null; }
+  }
+  function writeDesk(value) {
+    try { window.sessionStorage.setItem(DESK, JSON.stringify(value)); } catch (e) { /* this page load only, then */ }
+  }
+  function folderKey(folder) { return folder && folder.name ? String(folder.name) : ''; }
 
   function fail(code, message, flags) {
     var e = new Error(message);
@@ -125,12 +220,20 @@
   H.createMockFlasher = function (initial) {
     var set = Object.assign({
       support: 'ok', connect: 'burn', backup: 'ok', flash: 'ok',
-      pace: 'demo', failAt: 0.45, sticky: false, twice: true, ids: 'no', name: 'GX-CHIP'
+      pace: 'demo', failAt: 0.45, sticky: false, twice: true, name: 'GX-CHIP'
     }, initial || {});
-    var unit = 1;         // which pretend Car Thing is on the cable
-    var current = null;   // the device that is connected
+    var desk = readDesk();
+    var units = desk && desk.units && desk.units.length ? desk.units : [{ unit: 'pretend-unit-0001', state: 'stock', boots: 0 }];   // the pretend desk
+    var onCable = units[desk && units[desk.on] ? desk.on : 0];  // the Car Thing that is plugged in
+    var finished = desk && desk.finished ? desk.finished : {};   // folder name -> the unit a finished backup in it is of
+    var memo = desk && desk.memo ? desk.memo : null;             // an install that stopped: { unit, done }
+    function keep() { writeDesk({ units: units, on: units.indexOf(onCable), finished: finished, memo: memo }); }
+    var accepted = [];       // fingerprints of the Car Things backed up on this page
+    var current = null;      // the device that is connected
+    var sessionBackup = false;   // a backup was made over the connection that is open
     var restarted = false;   // the pretend Car Thing has been restarted into burn mode
-    var running = null;   // { timer, reject } for a backup or an install in progress
+    var partial = readNote();   // an unfinished backup: { folder, unit, boots, kept, carried }
+    var running = null;      // { timer, reject } for a backup or an install in progress
 
     function pace() { return PACE[set.pace] || PACE.demo; }
     /* What a run is set to do, taken once: unless sticky, a failure is used up. */
@@ -146,29 +249,38 @@
       clearInterval(was.timer);
       return was;
     }
+    function gone() { current = null; sessionBackup = false; restarted = false; }
+    function plugIn(state) {
+      onCable = { unit: 'pretend-unit-' + ('000' + (units.length + 1)).slice(-4), state: state, boots: 0 };
+      units.push(onCable);
+      restarted = false;
+      keep();
+    }
 
-    /* Counts from 0 to total bytes over ms, calling each(done) as it goes.
-       Rejects part-way when the run is set to drop. */
-    function run(total, ms, outcome, each, signal, writes) {
+    /* Counts from `from` to total bytes over ms, calling each(done) as it
+       goes. Rejects part-way when the run is set to drop: dropped(done) says
+       with what. */
+    function run(from, total, ms, drops, each, signal, dropped) {
       return new Promise(function (resolve, reject) {
         if (signal && signal.aborted) { reject(fail('cancelled', 'Stopped.')); return; }
         var started = Date.now();
-        var dropAt = outcome === 'lost' ? Math.max(0.02, Math.min(0.98, Number(set.failAt) || 0.45)) : 2;
+        var dropAt = drops ? Math.max(0.02, Math.min(0.98, Number(set.failAt) || 0.45)) : 2;
         var timer = setInterval(function () {
           var f = Math.min(1, (Date.now() - started) / Math.max(1, ms));
+          var done = Math.round(from + (total - from) * f);
           if (signal && signal.aborted) {
             stop();
+            gone();   // the device keeps sending: only replugging clears it
             reject(fail('cancelled', 'Stopped.', { replug: true }));
             return;
           }
           if (f >= dropAt) {
             stop();
-            current = null;      // it has gone from the cable
-            restarted = false;
-            reject(fail('lost', 'The Car Thing stopped answering.', writes ? { replug: true, wrote: true } : { replug: true }));
+            gone();   // it has left the cable
+            reject(dropped ? dropped(done) : fail('lost', 'The Car Thing stopped answering.', { replug: true }));
             return;
           }
-          each(Math.round(total * f));
+          each(done);
           if (f >= 1) { stop(); resolve(); }
         }, TICK_MS);
         running = { timer: timer, reject: reject };
@@ -176,7 +288,7 @@
     }
     function mine(device) {
       if (running) return fail('busy', 'The device is already in use.');
-      if (!device || device !== current) return fail('lost', 'The device is not connected.');
+      if (!device || device !== current) return fail('lost', 'The device is not connected.', { replug: true });
       return null;
     }
 
@@ -184,12 +296,14 @@
       pretend: true,
       choices: CHOICES,
       options: function (patch) { return Object.assign(set, patch || {}); },
+      /* For tests: what is on the pretend desk. */
+      desk: function () { return { onCable: Object.assign({}, onCable), units: units.length, accepted: accepted.slice(), session: sessionBackup, unfinished: partial ? Object.assign({}, partial) : null }; },
 
       supported: function () {
         if (set.support === 'insecure') return { ok: false, reason: 'insecure' };
         if (set.support === 'no-webusb') return { ok: false, reason: 'no-webusb' };
-        // Not the engine's to find: the flow checks these two itself, with a
-        // real engine. Acted out here so their screens can be seen.
+        // 'no-installer' is not the engine's to find: the flow checks for
+        // the installer itself. Acted out here so its screen can be seen.
         if (set.support === 'no-files' || set.support === 'no-installer') return { ok: false, reason: set.support };
         if (set.support === 'real') {
           if (window.isSecureContext === false) return { ok: false, reason: 'insecure' };
@@ -209,7 +323,10 @@
             if (outcome === 'busy') { reject(fail('busy', 'The device is in use by something else.', { replug: true })); return; }
             if (outcome === 'lost') { restarted = false; reject(fail('lost', 'The device went away while it was being opened.', { replug: true })); return; }
             // Somebody has plugged in another one.
-            if (outcome === 'other') { unit++; restarted = false; outcome = 'burn'; }
+            if (outcome === 'other') { plugIn('stock'); outcome = 'burn'; }
+            if (outcome === 'homie') { plugIn('homie'); outcome = 'burn'; }
+            // The same one, after a plug-in that let it start up normally.
+            if (outcome === 'woke') { onCable.boots++; restarted = false; outcome = 'burn'; keep(); }
             // Fresh into USB mode: it is restarted into burn mode, and the
             // browser wants it picked again.
             if (outcome === 'burn' && set.twice && !restarted) {
@@ -221,13 +338,13 @@
               }, Math.min(1500, pace().chooser));
               return;
             }
-            status('ready');
+            if (outcome === 'burn') status('ready');
+            sessionBackup = false;
             current = {
               name: outcome === 'unknown' ? 'USB Keyboard' : (outcome === 'normal' ? 'Car Thing' : set.name),
               mode: outcome === 'burn' || outcome === 'normal' ? outcome : 'unknown',
               pretend: true
             };
-            if (set.ids === 'yes' && current.mode === 'burn') current.id = 'pretend-car-thing-' + unit;
             resolve(current);
           }, pace().chooser);
         });
@@ -239,21 +356,134 @@
         if (wrong) return Promise.reject(wrong);
         var outcome = take('backup');
         if (outcome === 'busy') return Promise.reject(fail('busy', 'The device is in use by something else.', { replug: true }));
+        // What is on it has to look like a Car Thing's own software.
+        if (onCable.state !== 'stock') {
+          return Promise.reject(fail('unsupported', 'This Car Thing no longer holds its original software, so there is nothing to back up.'));
+        }
+        var unit = onCable;
         var sizes = PART_MB.map(function (mb) { return mb * MB; });
         var total = sizes.reduce(function (a, b) { return a + b; }, 0);
-        return run(total, pace().backup, outcome, function (done) {
+        var key = folderKey(o.folder);
+        function say(status, more) { try { if (o.onStatus) o.onStatus(status, more || {}); } catch (e) { /* the page's own mistake */ } }
+        function at(done) {
           var part = 0, upTo = 0;
           while (part < sizes.length - 1 && upTo + sizes[part] <= done) { upTo += sizes[part]; part++; }
-          if (o.onProgress) {
-            o.onProgress({
-              part: part + 1, parts: sizes.length, done: done, total: total, name: 'part-' + (part + 1),
-              // Each part is read, then checked: the last fifth of it here.
-              phase: (done - upTo) / sizes[part] > 0.8 ? 'check' : 'read'
-            });
-          }
-        }, o.signal).then(function () {
+          return { part: part, upTo: upTo };
+        }
+        // An unfinished backup in this folder: carry on, if this is still
+        // the Car Thing it was reading and it has not started up since.
+        var had = partial && partial.folder === key ? partial : null;
+        // What a later try would carry on from, as the note has it.
+        function keptNow() {
+          return partial && partial.folder === key
+            ? { files: partial.kept, of: sizes.length, bytes: partial.carried, file: 'part-' + (partial.kept + 1) }
+            : { files: 0, of: sizes.length, bytes: 0, file: 'part-1' };
+        }
+        if (had && !o.startOver && (had.unit !== unit.unit || had.boots !== unit.boots)) {
+          return Promise.reject(fail('changed', 'This is not the Car Thing the unfinished backup in that folder was reading, or it has ' +
+            'started up normally since. To back this one up from the beginning, say so.', { startOver: true, kept: keptNow() }));
+        }
+        if (o.startOver) had = null;
+        var kept = had ? had.kept : 0, carried = had ? had.carried : 0;
+        var from = sizes.slice(0, kept).reduce(function (a, b) { return a + b; }, 0) + carried;
+        var careful = !!had || o.chunked === true;   // a second try goes piece by piece
+        var recovered = 0;
+        function note(done) {
+          var w = at(done);
+          partial = { folder: key, unit: unit.unit, boots: unit.boots, kept: w.part, carried: Math.floor((done - w.upTo) / CARRY) * CARRY };
+          writeNote(partial);
+        }
+        function forget() { partial = null; writeNote(null); }
+        if (kept || carried) say('kept', { files: kept, bytes: carried });
+        if (careful) say('chunked', {});
+        return new Promise(function (resolve, reject) {
+          if (o.signal && o.signal.aborted) { reject(fail('cancelled', 'Stopped.')); return; }
+          var perTick = total / Math.max(1, pace().backup) * TICK_MS;
+          var done = from;
+          var stops = outcome === 'stall' || outcome === 'lost';
+          var stallAt = stops ? from + (total - from) * Math.max(0.02, Math.min(0.98, Number(set.failAt) || 0.45)) : Infinity;
+          var stalledUntil = 0;
+          var timer = setInterval(function () {
+            if (o.signal && o.signal.aborted) {
+              stop();
+              gone();   // the device keeps sending: only replugging clears it
+              reject(fail('cancelled', 'Stopped.', { replug: true }));
+              return;
+            }
+            if (stalledUntil) {
+              if (Date.now() < stalledUntil) return;   // the engine is trying to rouse it
+              stalledUntil = 0;
+              if (outcome === 'lost') {
+                stop();
+                gone();   // it would not be roused: hands are needed
+                reject(fail('lost', 'The Car Thing stopped answering.', { replug: true, kept: keptNow(), detail: 'A bulk read stalled. Tried: re-synchronise; USB reset.' }));
+                return;
+              }
+              recovered++;
+              say('recovered', { times: recovered, how: 're-synchronise; USB reset' });
+              if (!careful) { careful = true; say('chunked', {}); }
+            }
+            // The careful way is slower.
+            done = Math.min(total, done + perTick * (careful ? 0.5 : 1));
+            if (done >= stallAt) {
+              stallAt = Infinity;
+              note(done);
+              say('stalled', { what: 'bulk read' });
+              stalledUntil = Date.now() + pace().stall;
+              return;
+            }
+            note(done);
+            var w = at(done);
+            if (o.onProgress) {
+              o.onProgress({
+                part: w.part + 1, parts: sizes.length, done: done, total: total, name: 'part-' + (w.part + 1),
+                partDone: done - w.upTo, partTotal: sizes[w.part],
+                // Each part is read, then checked: the last fifth of it here.
+                phase: (done - w.upTo) / sizes[w.part] > 0.8 ? 'check' : 'read'
+              });
+            }
+            if (done >= total) { stop(); resolve(); }
+          }, TICK_MS);
+          running = { timer: timer, reject: reject };
+        }).then(function () {
+          forget();
           if (outcome === 'verify') throw fail('verify', 'Two readings of the Car Thing did not match, so the copy cannot be trusted.', { replug: true });
-          return { parts: sizes.length, bytes: total };
+          if (accepted.indexOf(unit.unit) < 0) accepted.push(unit.unit);
+          sessionBackup = true;
+          finished[key] = unit.unit;
+          keep();
+          return { parts: sizes.length, bytes: total, unit: unit.unit, resumed: kept, carried: carried, chunked: careful, recovered: recovered };
+        });
+      },
+
+      /* What an unfinished backup in this folder could be carried on from:
+         { files, of, bytes, file }, or null when there is nothing. */
+      backupProgress: function (folder) {
+        var key = folderKey(folder);
+        return Promise.resolve(partial && partial.folder === key
+          ? { files: partial.kept, of: PART_MB.length, bytes: partial.carried, file: 'part-' + (partial.kept + 1) } : null);
+      },
+
+      /* Reads a folder that should hold a finished backup. Whole: it counts
+         as a backup on this page from here on. */
+      checkBackup: function (folder, o) {
+        o = o || {};
+        if (running) return Promise.reject(fail('busy', 'The device is already in use.'));
+        var key = folderKey(folder);
+        var total = PART_MB.reduce(function (a, b) { return a + b; }, 0) * MB;
+        return new Promise(function (resolve, reject) {
+          var started = Date.now(), ms = Math.max(1, pace().match);
+          var timer = setInterval(function () {
+            var f = Math.min(1, (Date.now() - started) / ms);
+            if (o.onProgress) o.onProgress({ part: Math.max(1, Math.ceil(f * PART_MB.length)), parts: PART_MB.length, done: Math.round(total * f), total: total, phase: 'check' });
+            if (f < 1) return;
+            stop();
+            var unit = finished[key];
+            if (!unit) { reject(fail('verify', 'That folder does not hold a complete backup.', { incomplete: true })); return; }
+            if (accepted.indexOf(unit) < 0) accepted.push(unit);
+            resolve({ parts: PART_MB.length, bytes: total, checksums: 'folder', unit: unit });
+          }, TICK_MS);
+          running = { timer: timer, reject: reject };
         });
       },
 
@@ -261,6 +491,10 @@
         o = o || {};
         var wrong = mine(device);
         if (wrong) return Promise.reject(wrong);
+        if (!accepted.length) {
+          return Promise.reject(fail('no-backup', 'Nothing is written to a Car Thing until its original software is backed up.'));
+        }
+        var unit = onCable;
         var outcome = take('flash');
         if (outcome === 'refused') {
           return Promise.reject(fail('installer', 'A file the hub should hand out is missing.', { wrote: false }));
@@ -268,25 +502,101 @@
         // A step with nothing to send still takes a moment.
         var sizes = STEPS.map(function (s) { return Math.max(4, s.mb) * MB; });
         var total = sizes.reduce(function (a, b) { return a + b; }, 0);
-        return run(total, pace().flash, outcome, function (done) {
+        function tell(info) { if (o.onProgress) o.onProgress(info); }
+        function say(status, more) { try { if (o.onStatus) o.onStatus(status, more || {}); } catch (e) { /* the page's own mistake */ } }
+        function at(done) {
           var step = 0, upTo = 0;
           while (step < sizes.length - 1 && upTo + sizes[step] <= done) { upTo += sizes[step]; step++; }
-          if (o.onProgress) {
-            o.onProgress({
-              step: step + 1, steps: STEPS.length, label: STEPS[step].label,
-              done: done, total: total, stepDone: done - upTo, stepTotal: sizes[step]
+          return { step: step, upTo: upTo };
+        }
+
+        // First: is a backup of this very Car Thing at hand?
+        var settle;
+        if (sessionBackup) settle = Promise.resolve('session');
+        else {
+          var identity = 256 * MB;
+          settle = run(0, identity, pace().match, false, function (done) {
+            tell({ step: 0, steps: STEPS.length, label: 'Checking this is the Car Thing that was backed up',
+              done: 0, total: total, stepDone: done, stepTotal: identity });
+          }).then(function () {
+            if (unit.state === 'stock') {
+              if (accepted.indexOf(unit.unit) >= 0) return 'backup';
+              throw fail('no-backup', 'No backup on this page is of the Car Thing that is plugged in. Back this one up first.', { otherUnit: true });
+            }
+            if (o.reflash) return 'reflash';
+            throw fail('no-backup', 'This Car Thing no longer holds what a backup could be matched against, which is what a ' +
+              'part-finished or earlier flash leaves behind. If its backup is the one this page has, flash it again as a re-flash.', { unmatched: true });
+          });
+        }
+        return settle.then(function (matched) {
+          // An install that stopped on this Car Thing: read back a sample of
+          // what was written, and carry on from there if it is in place.
+          var from = Promise.resolve(0);
+          if (o.resume !== false && memo && unit.state === 'partial') {
+            var had = memo.unit === unit.unit && memo.done > 0 ? memo.done : 0;
+            var sample = 64 * MB;
+            say('checking', {});
+            from = run(0, sample, pace().match / 2, false, function (done) {
+              tell({ step: 0, steps: STEPS.length, label: 'Checking what was written before', done: 0, total: total, stepDone: done, stepTotal: sample });
+            }).then(function () {
+              if (had) say('kept', { step: at(had).step + 1, bytes: had }); else say('restarting', {});
+              return had;
             });
           }
-        }, null, true).then(function () {
-          if (outcome === 'verify') throw fail('verify', 'What was written did not match the installer.', { replug: true, wrote: true });
-          return { steps: STEPS.length, bytes: total };
+          return from.then(function (start) {
+            unit.state = 'partial';   // from the first write it is no longer as it was
+            memo = { unit: unit.unit, done: start };
+            keep();
+            var recovered = 0;
+            return new Promise(function (resolve, reject) {
+              var perTick = total / Math.max(1, pace().flash) * TICK_MS;
+              var done = start;
+              var stops = outcome === 'stall' || outcome === 'lost';
+              var stallAt = stops ? start + (total - start) * Math.max(0.02, Math.min(0.98, Number(set.failAt) || 0.45)) : Infinity;
+              var stalledUntil = 0;
+              var timer = setInterval(function () {
+                if (stalledUntil) {
+                  if (Date.now() < stalledUntil) return;   // the engine is trying to rouse it
+                  stalledUntil = 0;
+                  if (outcome === 'lost') {
+                    stop();
+                    gone();   // it would not be roused: hands are needed
+                    reject(fail('lost', 'The Car Thing stopped answering.', { replug: true, wrote: true, detail: 'A bulk write stalled. Tried: re-synchronise; USB reset.' }));
+                    return;
+                  }
+                  recovered++;
+                  say('recovered', { times: recovered, how: 're-synchronise; USB reset' });
+                }
+                done = Math.min(total, done + perTick);
+                memo.done = Math.floor(done / (16 * MB)) * 16 * MB;   // the last chunk it acknowledged
+                keep();
+                if (done >= stallAt) {
+                  stallAt = Infinity;
+                  say('stalled', { what: 'bulk write' });
+                  stalledUntil = Date.now() + pace().stall;
+                  return;
+                }
+                var w = at(done);
+                tell({ step: w.step + 1, steps: STEPS.length, label: STEPS[w.step].label,
+                  done: done, total: total, stepDone: done - w.upTo, stepTotal: sizes[w.step] });
+                if (done >= total) { stop(); resolve(); }
+              }, TICK_MS);
+              running = { timer: timer, reject: reject };
+            }).then(function () {
+              if (outcome === 'verify') throw fail('verify', 'What was written did not match the installer.', { replug: true, wrote: true });
+              unit.state = 'homie';
+              memo = null;
+              keep();
+              return { steps: STEPS.length, bytes: total, matched: matched, resumedFrom: start, recovered: recovered };
+            });
+          });
         });
       },
 
       disconnect: function (device) {
         var was = stop();
         if (was) was.reject(fail('cancelled', 'Stopped.', { replug: true }));
-        if (!device || device === current) { current = null; restarted = false; }
+        if (!device || device === current) gone();
         return Promise.resolve();
       }
     };

@@ -35,6 +35,11 @@
   <button id="support">1. Can this browser do it?</button>
   <button id="connect">2. Connect</button>
   <button id="backup">3. Back up (pick an empty folder)</button>
+  <button id="carryon" disabled>3b. Carry on into the same folder</button>
+  <button id="again" disabled>Connect and carry on (after a replug: press, pick, press, pick)</button>
+  <button id="startover" disabled>Start over in this folder with the Car Thing that is plugged in now</button>
+  <label><input type="checkbox" id="chunked" style="width:auto"> chunk by chunk (slow, about 40 minutes, but a dropped link only costs one chunk)</label>
+  <label><input type="checkbox" id="quick" style="width:auto"> without pauses inside chunks (an experiment: about three times faster if the Car Thing keeps up, and not slowed by a hidden tab)</label>
   <button id="check">Check a backup (pick its folder)</button>
   <button id="disconnect">Disconnect</button>
 </p>
@@ -42,6 +47,7 @@
   Type FLASH here <input id="sure" style="width:6em"> then
   <button id="flash">4. Flash</button>
   This replaces the Car Thing's software.
+  <label><input type="checkbox" id="reflash" style="width:auto"> it is part-way through a flash already (re-flash)</label>
 </p>
 <progress id="bar" value="0" max="1"></progress>
 <div id="now"></div>
@@ -54,6 +60,8 @@
   var flasher = window.Homie && window.Homie.flasher;
   var device = null;
   var started = 0;
+  var lastWhat = '';
+  var lastLine = '';
 
   function $(id) { return document.getElementById(id); }
 
@@ -62,6 +70,8 @@
   }
 
   function failed(what, error) {
+    if (lastLine) say('  had got to: ' + lastLine);
+    lastLine = '';
     say(what + ' FAILED: [' + (error && error.code) + '] ' + (error && error.message) +
       (error && error.detail ? '  (' + error.detail + ')' : '') +
       (error && error.replug ? '  [replug]' : '') + (error && error.wrote ? '  [part-written]' : ''));
@@ -69,12 +79,57 @@
 
   function megabytes(n) { return (n / 1048576).toFixed(0) + ' MB'; }
 
+  // A stall that needs hands is easy to miss on a page left running, so the
+  // page makes itself noticed: its title changes, it beeps, and it puts up a
+  // notification if it was allowed to.
+  var plainTitle = document.title;
+  var nagging = null;
+
+  function beep() {
+    try {
+      var Audio = window.AudioContext || window.webkitAudioContext;
+      var audio = new Audio();
+      var tone = audio.createOscillator();
+      var volume = audio.createGain();
+      tone.frequency.value = 880;
+      volume.gain.value = 0.15;
+      tone.connect(volume);
+      volume.connect(audio.destination);
+      tone.start();
+      tone.stop(audio.currentTime + 0.35);
+      tone.onended = function () { audio.close(); };
+    } catch (e) { /* no sound: the title still changes */ }
+  }
+
+  function needsHands(words) {
+    document.title = 'REPLUG NEEDED - ' + plainTitle;
+    beep();
+    try {
+      if (window.Notification && Notification.permission === 'granted') new Notification('Car Thing: ' + words);
+    } catch (e) { /* not allowed */ }
+    if (nagging) clearInterval(nagging);
+    nagging = setInterval(beep, 20000);
+  }
+
+  function handsDone() {
+    document.title = plainTitle;
+    if (nagging) clearInterval(nagging);
+    nagging = null;
+  }
+
   function progress(p) {
     $('bar').max = p.total || 1;
     $('bar').value = p.done;
     var seconds = (Date.now() - started) / 1000;
     var what = p.name ? p.part + '/' + p.parts + ' ' + p.name + ' (' + p.phase + ')' : p.step + '/' + p.steps + ' ' + p.label;
-    $('now').textContent = what + '  ' + megabytes(p.done) + ' of ' + megabytes(p.total) + '  ' + seconds.toFixed(0) + ' s';
+    var inPart = p.name ? megabytes(p.partDone) + ' of ' + megabytes(p.partTotal) + ' of this file' : '';
+    $('now').textContent = what + '  ' + megabytes(p.done) + ' of ' + megabytes(p.total) + '  ' + seconds.toFixed(0) + ' s  ' + inPart;
+    // A line in the log each time it moves on, so a failure shows where it had got to.
+    if (what !== lastWhat) {
+      lastWhat = what;
+      say('  ' + what);
+    }
+    lastLine = $('now').textContent;
   }
 
   if (!flasher) { say('js/flasher.js did not load in this browser.'); return; }
@@ -92,15 +147,72 @@
     });
   };
 
+  // The folder of the try in hand. A later try on this page, into the same
+  // folder, carries on from what was already verified; a reload forgets it all.
+  var folderInUse = null;
+
+  function backUpInto(folder, startOver) {
+    handsDone();
+    try { if (window.Notification && Notification.permission === 'default') Notification.requestPermission(); } catch (e) { /* fine without */ }
+    folderInUse = folder;
+    $('carryon').disabled = false;
+    $('again').disabled = false;
+    // The pause between commands inside a chunk: the usual 200 ms, or none as an
+    // experiment (the Car Thing takes its own 20 ms after each answer). With
+    // none, a hidden tab no longer slows the chunks down either.
+    flasher._forTests.times.chunkPauseMs = $('quick').checked ? 0 : 200;
+    started = Date.now();
+    lastWhat = '';
+    say('Backing up into "' + folder.name + '"' + ($('chunked').checked ? ', chunk by chunk' : '') + ' ...');
+    var options = { folder: folder, onProgress: progress,
+      onStatus: function (status, more) { say('  [' + status + '] ' + JSON.stringify(more)); } };
+    if ($('chunked').checked) options.chunked = true;
+    if (startOver) options.startOver = true;
+    $('startover').disabled = true;
+    return flasher.backup(device, options).then(function (result) {
+      say('Backup complete: ' + JSON.stringify(result) + ' in ' + ((Date.now() - started) / 1000).toFixed(0) + ' s');
+    }).catch(function (error) {
+      failed('backup', error);
+      if (error && error.code === 'changed') {
+        say('Nothing was thrown away. Plug the right Car Thing back in, or press "Start over" to begin again with this one.');
+        $('startover').disabled = false;
+      }
+      if (error && (error.code === 'lost' || error.code === 'cancelled')) {
+        say('Unplug, plug back in holding 1 and 4 (screen must stay dark), then press "Connect and carry on" twice. ' +
+          'What was verified is saved in the folder, even if this page is reloaded.');
+        if (error.code === 'lost') needsHands('the link dropped. Replug it, then press Connect and carry on twice.');
+      }
+    });
+  }
+
   $('backup').onclick = function () {
     if (!device) return say('Connect first.');
-    window.showDirectoryPicker({ mode: 'readwrite' }).then(function (folder) {
-      started = Date.now();
-      say('Backing up into "' + folder.name + '" ...');
-      return flasher.backup(device, { folder: folder, onProgress: progress }).then(function (result) {
-        say('Backup complete: ' + JSON.stringify(result) + ' in ' + ((Date.now() - started) / 1000).toFixed(0) + ' s');
-      });
-    }).catch(function (error) { failed('backup', error); });
+    window.showDirectoryPicker({ mode: 'readwrite' }).then(backUpInto, function (error) { failed('picking a folder', error); });
+  };
+
+  // After a replug: one button for the two connects and the carrying on.
+  $('again').onclick = function () {
+    if (!folderInUse) return say('Nothing to carry on with: press 3 and pick a folder.');
+    flasher.connect({ base: $('base').value, onStatus: function (s) { say('  ' + s); } }).then(function (found) {
+      device = found;
+      say('Connected: ' + JSON.stringify(found));
+      if (found.mode !== 'burn') return say('Not in flashing mode: replug holding 1 and 4 and press again.');
+      return backUpInto(folderInUse);
+    }, function (error) {
+      if (error.code === 'reconnect') return say('Restarted into flashing mode. Press "Connect and carry on" once more and pick it again.');
+      failed('connect', error);
+    });
+  };
+
+  $('startover').onclick = function () {
+    if (!device || !folderInUse) return say('Connect first.');
+    backUpInto(folderInUse, true);
+  };
+
+  $('carryon').onclick = function () {
+    if (!device) return say('Connect first.');
+    if (!folderInUse) return say('Nothing to carry on with: press 3 and pick a folder.');
+    backUpInto(folderInUse);
   };
 
   $('check').onclick = function () {
@@ -118,9 +230,20 @@
     if ($('sure').value !== 'FLASH') return say('Type FLASH in the box first.');
     started = Date.now();
     say('Flashing from ' + $('base').value + ' ... keep this tab in front and the cable still.');
-    flasher.flash(device, { base: $('base').value, onProgress: progress }).then(function (result) {
+    handsDone();
+    lastWhat = '';
+    flasher.flash(device, { base: $('base').value, reflash: $('reflash').checked, onProgress: progress,
+      onStatus: function (status, more) { say('  [' + status + '] ' + JSON.stringify(more)); } }).then(function (result) {
       say('Flash complete: ' + JSON.stringify(result) + ' in ' + ((Date.now() - started) / 1000).toFixed(0) + ' s. Unplug it, then plug it into power with no buttons held.');
-    }, function (error) { failed('flash', error); });
+    }, function (error) {
+      failed('flash', error);
+      if (error && error.wrote) {
+        // It is part-written now, so the next go has to be a re-flash; it carries on from where this one got to.
+        $('reflash').checked = true;
+        say('Unplug, plug back in holding 1 and 4, press Connect twice, then press Flash again. It will carry on from where it stopped.');
+        if (error.code === 'lost') needsHands('the link dropped while installing. Replug it, Connect twice, then Flash again.');
+      }
+    });
   };
 
   $('disconnect').onclick = function () {
