@@ -331,6 +331,9 @@ class FakeCarThing {
   async close() {
     this.opened = false;
     this.claimed = false;
+    // The forgetsKeys fault: closing the link makes it forget that the
+    // guard on its key area was lifted.
+    if (this.faults.forgetsKeys) this.keysOpen = false;
     this.dropWaiter(domError('AbortError', 'The transfer was cancelled.'));
     // What the device had queued or was in the middle of is still there for
     // whoever opens it next: closing is the host's business, not the device's.

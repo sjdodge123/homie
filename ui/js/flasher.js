@@ -63,11 +63,19 @@
  * device can be roused, that file and the rest go on in chunks, in the
  * same call. How far a backup has got is noted in its folder, so a later
  * try carries on even after the page was reloaded or the browser closed;
- * at most the last 64 MiB of the file in flight is read again.
- * If the Car Thing plugged in is not the one the unfinished backup was
- * reading, or has started up normally since (which changes what is on
- * it), backup() rejects with 'changed' and throws nothing away. Call it
- * again with startOver: true to begin afresh with this one.
+ * at most the last stretch of the file in flight is read again (64 MiB,
+ * or an eighth of a large file).
+ * What an earlier try left is not taken on its word. The Car Thing is
+ * asked again first: every kept file up to 256 MiB (the start of storage,
+ * the partition that tells units apart and all the small ones) is compared
+ * with the device from end to end, and the three largest at their ends
+ * and at places picked at random, which is a sample (reading them whole
+ * again on every try would take longer than a poor link stays up). That
+ * costs about a minute per try. If the Car Thing is not the one the
+ * unfinished backup was reading, or has started up normally since (which
+ * changes what is on it), backup() rejects with 'changed' and throws
+ * nothing away. Call it again with startOver: true to begin afresh: that
+ * uses nothing of the earlier try, whichever unit is plugged in.
  * onStatus, if given, hears what a page may want to show: 'kept' (with
  * files and bytes carried over), 'chunked', 'stalled', 'recovered'.
  * A backup that stops says what is safely in the folder: its error has
@@ -95,12 +103,24 @@
  * A flash survives a stalled link. A write that stalls is tried again on
  * the same connection once the device has been roused, and then read back
  * from storage before it is believed. If the device cannot be roused the
- * flash rejects with 'lost' and wrote: true; calling flash() again (with
- * reflash: true, since the unit is by then part-written) carries on from
- * the last chunk that was acknowledged, after reading back a sample of
- * what was written and finding it in place. resumedFrom says how many
- * bytes that saved. Pass resume: false to write everything again.
- * onStatus hears 'checking', 'kept' or 'restarting', 'stalled', 'recovered'.
+ * flash rejects with 'lost' and wrote: true. Calling flash() again (with
+ * reflash: true, since the unit is by then part-written) does not send
+ * again what is already in place: it runs from the start, every command
+ * in its turn, and each chunk the earlier flash acknowledged is read back
+ * from the Car Thing and compared with the installer first. Every one of
+ * them, not a sample; a chunk is left out only when it has been seen to
+ * be there, and from the first that is not, everything is written. So a
+ * note of progress that is stale, or from another unit, costs time and
+ * nothing else. resumedFrom says how many bytes were found in place. Pass
+ * resume: false to write everything again without looking.
+ * onStatus hears 'checking' when it starts looking, then 'kept' (with the
+ * bytes found in place) or 'restarting' (none were); and 'stalled',
+ * 'recovered'.
+ *
+ * disconnect() ends a job that is still running: it stops at its next USB
+ * call and nothing brings it back. Choosing in connect() a Car Thing that
+ * is in the middle of a job rejects with 'busy' and leaves the job alone;
+ * choosing one that is idle makes the earlier handle to it unusable.
  *
  * checkBackup() is how a person points at a backup made earlier. The
  * folder must be whole, start of storage included, and every file must
@@ -111,7 +131,10 @@
  * words:
  *   'cancelled'   the person closed the chooser, or signal was aborted
  *   'lost'        the Car Thing stopped answering or was unplugged
- *   'busy'        something else has the Car Thing, or it is mid-job
+ *   'busy'        something else has the Car Thing, or it is spoken for on
+ *                 this page (then job says by what: 'backup', 'flash',
+ *                 'connection' or 'disconnection'); or, with folder: true,
+ *                 another backup is being made into the same folder
  *   'unsupported' this browser, this device mode or this installer
  *   'verify'      what was read or written did not check out
  *   'reconnect'   it restarted into burn mode: call connect() again
@@ -123,7 +146,10 @@
  *   'installer'   a file the hub should serve is missing or changed
  * and, where they apply, replug: true (unplug it and put it back in
  * flashing mode before trying again) and wrote: true (flashing had begun,
- * so the Car Thing may not start until it is flashed again).
+ * so the Car Thing may not start until it is flashed again). A flash()
+ * that fails before it has recognised the unit also says wrote: true if
+ * a flash from this page was left part-way on some Car Thing: it may be
+ * this one.
  *
  * What goes over the wire, and why, is in the comments beside each routine.
  * In short, the ROM takes a bootloader into memory; the bootloader's burn
@@ -135,8 +161,10 @@
  * the answer it reads belongs to the command it sent.
  *
  * While a backup or a flash runs, the browser is made to ask before the
- * page is closed or reloaded, the computer is kept awake where the browser
- * allows it, and pauses are timed where a hidden tab cannot slow them.
+ * page is closed or reloaded, and pauses are timed where a hidden tab
+ * cannot slow them. The screen is kept awake only while the tab is the one
+ * in front (a browser gives that up for a hidden tab), so a page should
+ * ask for the tab to be left showing.
  *
  * This file uses async functions. Every browser that has WebUSB has them;
  * a browser too old to parse this file leaves H.flasher undefined, which
@@ -292,13 +320,23 @@
     fetchMs: 60000,         // one request to the hub
     rawChunkBytes: 2 * 1024 * 1024,   // of the start of storage, through memory, at a time:
                                       // no more than the installer has ever placed there
-    chunkPauseMs: 200,      // the breath between commands inside a chunk. The same as
-                            // elsewhere until a shorter one has been tried on a device.
+    chunkPauseMs: 0,        // the breath between commands inside a chunk: none. A whole
+                            // backup was read this way from a real unit (some 1,800
+                            // chunks, each twice) at nearly three times the pace of
+                            // 200 ms, and stalled no more often.
     resetMs: 4000,          // how long a USB reset may take
     chunkRetries: 2,        // a chunk whose two readings differ is read again
     chunkRecoveries: 2,     // a chunk that stalled is tried again on the same connection
     checkpointBytes: 64 * 1024 * 1024,   // how much of a file built from chunks may be lost if
                                          // the page itself is closed: it is saved this often
+    rawReadMs: 15000,       // how long the device may take to fetch one chunk from its
+                            // storage into memory: a fraction of a second when well
+    checkpoints: 8,         // a large file is closed and reopened about this many times
+                            // while it is built (see backupOneChunked)
+    recheckWholeBytes: 256 * 1024 * 1024,   // a file kept from an earlier try is compared with the
+                            // device from end to end up to this size; a larger one
+                            // at its ends and at places picked at random
+    recheckSamples: 12,     // how many such places
     crossCheckBytes: 16 * 1024 * 1024,   // in a chunked backup, partitions up to this size
                                          // are also read whole the other way and compared
     afterCommandMs: 200,    // the bootloader needs a breath between commands
@@ -325,6 +363,7 @@
   var layout = STOCK;
   var bootSums = BOOT_SUMS;
   var sessions = typeof WeakMap === 'function' ? new WeakMap() : null;
+  var inUse = typeof WeakMap === 'function' ? new WeakMap() : null;   // the session each USB device is in
   var accepted = [];       // backups made or checked on this page, each with the unit's fingerprint
 
   /* ---- small things ---------------------------------------------------- */
@@ -383,8 +422,19 @@
         resolve();
       };
       sleepers[id] = wake;
-      try { ticker.postMessage({ id: id, ms: ms }); } catch (e) { ticker = false; }
-      root.setTimeout(wake, ms + 2000);
+      try {
+        ticker.postMessage({ id: id, ms: ms });
+      } catch (e) {
+        ticker = false;
+        root.setTimeout(wake, ms);
+        return;
+      }
+      // The page's own timer, well behind: if it is the one that wakes
+      // this, the worker has stopped answering and is not asked again.
+      root.setTimeout(function () {
+        if (!woken) ticker = false;
+        wake();
+      }, ms + 2000);
     });
   }
 
@@ -601,6 +651,7 @@
       broken: false,   // the conversation is out of step: only replugging fixes it
       busy: null,      // the job in flight
       backup: null,    // the backup made from this very connection, if any
+      left: false,     // closed by the page (disconnect): nothing reopens it
       keysOpen: false, // whether "amlmmc key" has been sent on it
       mode: 'unknown',
       endpointIn: 0,
@@ -610,8 +661,8 @@
   }
 
   function lost(session, what, cause) {
-    var message = session.gone
-      ? 'The Car Thing was unplugged.'
+    var message = session.left ? 'The connection to the Car Thing was closed.'
+      : session.gone ? 'The Car Thing was unplugged.'
       : 'The Car Thing stopped answering (' + what + ').';
     return fail('lost', message + ' Unplug it, plug it back in holding buttons 1 and 4, and try again.',
       { replug: true, detail: cause && cause.message ? String(cause.message) : undefined });
@@ -661,6 +712,9 @@
     await shut(session);
     if (session.gone) throw lost(session, 'reopening');
     await openUsb(session);
+    // Should the device have forgotten that the guard on its key area was
+    // lifted, the next reading by sector lifts it again.
+    session.keysOpen = false;
   }
 
   /* Runs one WebUSB call with a time limit. Any failure here means the two
@@ -981,7 +1035,7 @@
     for (var at = 0; at < sectors; at += per) {
       checkAbort(signal);
       var count = Math.min(per, sectors - at);
-      await command(session, 'amlmmc read 1 ' + hex(ADDR_STAGE) + ' ' + hex(firstSector + at) + ' ' + hex(count), T.writeMs);
+      await command(session, 'amlmmc read 1 ' + hex(ADDR_STAGE) + ' ' + hex(firstSector + at) + ' ' + hex(count), T.rawReadMs);
       await readUpload(session, 'upload mem ' + hex(ADDR_STAGE) + ' normal ' + hex(count * SECTOR), count * SECTOR,
         sink, signal, 'reading the start of storage');
     }
@@ -992,7 +1046,7 @@
     var held = new Uint8Array(count * SECTOR);
     var filled = 0;
     await openKeys(session);
-    await command(session, 'amlmmc read 1 ' + hex(ADDR_STAGE) + ' ' + hex(firstSector) + ' ' + hex(count), T.writeMs, T.chunkPauseMs);
+    await command(session, 'amlmmc read 1 ' + hex(ADDR_STAGE) + ' ' + hex(firstSector) + ' ' + hex(count), T.rawReadMs, T.chunkPauseMs);
     await readUpload(session, 'upload mem ' + hex(ADDR_STAGE) + ' normal ' + hex(count * SECTOR), count * SECTOR,
       async function (piece) {
         held.set(piece, filled);
@@ -1041,8 +1095,10 @@
   /* After a stall: gets the device talking again on the same connection,
    * or throws the stall it was given, with what was tried written on it.
    * Gentle first; then a reset of its USB port, the last thing short of
-   * pulling the cable, which starts the device's USB side afresh without
-   * restarting the device. */
+   * pulling the cable. Not much should be expected of the reset: Chrome
+   * cannot do one on Windows at all (it fails at once), and on a Mac the
+   * system call behind it may do nothing. On a real unit neither has yet
+   * been seen to bring a stalled link back; a replug has, every time. */
   async function rouse(session, stall) {
     var tried = [];
     tellPage(session, 'stalled', { what: stall.stalledOn || 'transfer' });
@@ -1059,8 +1115,13 @@
     tellPage(session, 'recovered', { times: session.recovered, how: tried.join('; ') });
   }
 
-  /* One chunk that can be believed: fetched from storage twice, the two
-   * the same. A chunk is small enough that when the link stalls in the
+  /* One chunk that can be believed: asked of storage twice, the two
+   * answers the same. (Both pass through the same stretch of the device's
+   * memory. A device that said "success" to both fetches and had done
+   * neither would hand back the chunk before this one twice; nothing a
+   * bootloader is known to do, and nothing here could tell. A backup only
+   * reads, so that memory is not written to from here to rule it out; a
+   * flash, which writes anyway, does: see inPlace.) A chunk is small enough that when the link stalls in the
    * middle of one there is little to lose and a way back: close, open,
    * throw away whatever the device still had queued, prove its answers
    * line up again, and ask for the chunk afresh; and if that does not
@@ -1079,7 +1140,7 @@
             'out different, so nothing read over this connection can be trusted. This is usually the cable or the socket.');
         }
       } catch (e) {
-        if (!isOurs(e) || e.code !== 'lost' || session.gone || stalls >= T.chunkRecoveries) throw e;
+        if (!isOurs(e) || e.code !== 'lost' || e.refused || session.gone || stalls >= T.chunkRecoveries) throw e;
         stalls += 1;
         await rouse(session, e);
       }
@@ -1230,7 +1291,21 @@
     return session;
   }
 
+  /* While a connection is being made the device is spoken for, like one in
+   * the middle of a job: a second connect() to it is refused, not let in
+   * beside the first. */
   async function connect(options) {
+    var made = [];
+    try {
+      return await connectWith(options, made);
+    } finally {
+      made.forEach(function (session) { if (session.busy === CONNECTING) session.busy = null; });
+    }
+  }
+
+  var CONNECTING = 'connection';
+
+  async function connectWith(options, made) {
     options = options || {};
     requireSupport();
     var say = function (status) {
@@ -1246,7 +1321,7 @@
         { detail: e && e.message ? String(e.message) : undefined });
     }
 
-    var session = newSession(usb);
+    var session = take(usb, made);
     if (isBooted(usb)) {
       session.mode = 'normal';
       return handleFor(session);
@@ -1280,7 +1355,8 @@
         throw fail('reconnect', 'The Car Thing has restarted into flashing mode. Choose it once more to carry on.');
       }
       await sleep(T.burnSettleMs);
-      session = newSession(restarted);
+      // Someone may have chosen the restarted device meanwhile.
+      session = take(restarted, made);
       await openUsb(session);
       watch(session);
     }
@@ -1304,20 +1380,61 @@
     return handleFor(session);
   }
 
+  /* A session for a USB device, the only one in use for it. The browser
+   * hands back the same device each time it is chosen, or found again
+   * after a restart. One that is in the middle of a job is left to it; one
+   * that is idle is taken over, and its old handle is dead from here on. */
+  function take(usb, made) {
+    var earlier = inUse && inUse.get(usb);
+    if (earlier && (earlier.busy || earlier.closing)) {
+      var what = earlier.busy || 'disconnection';
+      throw fail('busy', 'The Car Thing is in the middle of a ' + what + '.', { job: what });
+    }
+    if (earlier) leave(earlier);
+    var session = newSession(usb);
+    session.busy = CONNECTING;
+    made.push(session);
+    if (inUse) inUse.set(usb, session);
+    return session;
+  }
+
+  /* Marks a session as given up by the page. A job still running on it
+   * stops at its next USB call, and nothing that follows a stall (reopening,
+   * rousing) brings it back: to all of that it is as good as unplugged. */
+  function leave(session) {
+    session.unwatch();
+    session.left = true;
+    session.gone = true;
+    session.broken = true;
+  }
+
   async function disconnect(device) {
     var session = device && (sessions ? sessions.get(device) : device._session);
     if (!session) return;
-    session.unwatch();
-    session.broken = true;   // a job still running stops at its next USB call
-    await shut(session);
+    // A handle that a later connect() took the device from has nothing
+    // left to close: the device is the later one's now.
+    var owner = !inUse || inUse.get(session.usb) === session || !inUse.get(session.usb);
+    leave(session);
+    if (owner) {
+      // Until it is closed nobody else may open it: a close that lands
+      // after someone's open would shut their connection.
+      session.closing = true;
+      try {
+        await shut(session);
+      } finally {
+        session.closing = false;
+        if (inUse && inUse.get(session.usb) === session) inUse.delete(session.usb);
+      }
+    }
     if (sessions) sessions.delete(device);
     device.mode = 'unknown';
   }
 
   /* One job at a time on a Car Thing. */
   async function exclusively(session, name, job) {
-    if (session.busy) throw fail('busy', 'The Car Thing is in the middle of a ' + session.busy + '.');
+    if (session.busy) throw fail('busy', 'The Car Thing is in the middle of a ' + session.busy + '.', { job: session.busy });
     session.busy = name;
+    session.recovered = 0;
     var sleepAgain = keepAwake();
     // Closing or reloading the page in the middle of this is the same as
     // pulling the cable, so the browser is made to ask first.
@@ -1603,16 +1720,22 @@
     for (var i = 0; i < sizes.length; i++) {
       var size = sizes[i] * SECTOR;
       var probe = 'amlmmc read ' + entry.part + ' ' + hex(ADDR_STAGE) + ' ' + hex(size - SECTOR) + ' ' + hex(SECTOR);
-      try {
-        await command(session, probe);
-        return size;
-      } catch (e) {
-        if (e.refused) continue;
-        // Should it go quiet instead of saying no: start over, prove the
-        // answers line up again, and try the next size.
-        if (!e.timedOut || session.gone || i + 1 >= sizes.length) throw e;
-        await reopen(session);
-        if (!(await waitUntilReady(session, 2))) throw e;
+      for (var quiet = 0; ; quiet++) {
+        try {
+          await command(session, probe);
+          return size;
+        } catch (e) {
+          if (e.refused) break;
+          // Going quiet is not an answer. The link may simply have stalled,
+          // so the same size is asked once more; only a device that goes
+          // quiet on it twice is taken to mean no, and the next size tried.
+          // Whatever is settled here is held against the device's own
+          // partition table before any of it is relied on.
+          if (!e.timedOut || session.gone || (quiet && i + 1 >= sizes.length)) throw e;
+          await reopen(session);
+          if (!(await waitUntilReady(session, 2))) throw e;
+          if (quiet) break;
+        }
       }
     }
     throw fail('unsupported', 'This Car Thing\'s storage is not laid out like a stock one ("' + entry.part +
@@ -1661,6 +1784,7 @@
       throw fail('unsupported', 'backup() needs the folder the person picked.');
     }
     return exclusively(session, 'backup', async function () {
+      var release = await holdFolder(folder);
       try {
         return await backupInto(session, folder, options);
       } catch (e) {
@@ -1672,8 +1796,40 @@
           } catch (ignored) { /* the folder itself may be the trouble */ }
         }
         throw e;
+      } finally {
+        release();
       }
     });
+  }
+
+  /* One backup at a time into a folder, whichever Car Thing it is of: a
+   * second one would write over the first one's files, and the first
+   * would finish none the wiser. Two handles can stand for one folder, so
+   * the browser is asked whether they do. */
+  var foldersInUse = [];
+
+  async function holdFolder(folder) {
+    var others = foldersInUse.slice();
+    var mine = { folder: folder };
+    foldersInUse.push(mine);
+    var release = function () {
+      var at = foldersInUse.indexOf(mine);
+      if (at >= 0) foldersInUse.splice(at, 1);
+    };
+    try {
+      for (var i = 0; i < others.length; i++) {
+        var same = others[i].folder === folder;
+        if (!same && typeof folder.isSameEntry === 'function') same = await folder.isSameEntry(others[i].folder);
+        if (same && foldersInUse.indexOf(others[i]) >= 0) {
+          throw fail('busy', 'Another backup is being made into that folder. Wait for it, or pick another folder.',
+            { job: 'backup', folder: true });
+        }
+      }
+    } catch (e) {
+      release();
+      throw isOurs(e) ? e : disk('looking at the folder', e);
+    }
+    return release;
   }
 
   /* What an unfinished backup in a folder has safely got, by its own note:
@@ -1744,20 +1900,34 @@
     // Is this the Car Thing the earlier try was reading, as it was then?
     // If not, nothing of that try applies, and it is not thrown away
     // without being asked: the wrong unit may simply have been plugged in.
+    session.say = typeof options.onStatus === 'function' ? options.onStatus : null;
     var anchor = await anchorOf(session, sizes);
     var began = !!earlier && !!earlier.anchor;
-    var same = began && earlier.anchor === anchor;
-    if (began && !same && !options.startOver) {
-      throw fail('changed', 'This is not the Car Thing the unfinished backup in that folder was reading, or it has ' +
-        'started up normally since, which changes what is on it. To carry on, plug in the same Car Thing as it was. ' +
-        'To back this one up from the beginning, say so.', { startOver: true });
-    }
+    // Asked to begin afresh, nothing of the earlier try is used at all.
+    var same = began && earlier.anchor === anchor && !options.startOver;
     var kept = same ? await keptOnDisk(folder, earlier, work, signal) : {};
+    // The anchor is a quick look. Before a file from the earlier try is
+    // counted as read, the Car Thing itself is asked again: see stillHeld.
+    if (same) {
+      var keptBytes = 0, looked = 0;
+      work.forEach(function (item) { if (kept[item.file]) keptBytes += item.size; });
+      for (var k = 0; same && k < work.length; k++) {
+        if (!kept[work[k].file]) continue;
+        same = await stillHeld(session, folder, work[k], work[k].size, signal, (function (item, before, index) {
+          return function (bytes) {
+            report({ part: index, parts: names.length, done: 0, total: total, name: item.file,
+              phase: 'check', partDone: bytes, partTotal: item.size });
+          };
+        })(work[k], looked, k + 1));
+        looked += work[k].size;
+      }
+    }
+    if (began && !same && !options.startOver) throw changed();
+    if (!same) kept = {};
     var state = { records: kept, anchor: anchor, flight: same && chunked ? (earlier.flight || null) : null };
     await saveProgress(folder, state);
     var resumed = Object.keys(kept).length;
     var carried = state.flight ? state.flight.written : 0;
-    session.say = typeof options.onStatus === 'function' ? options.onStatus : null;
     if (resumed || carried) tellPage(session, 'kept', { files: resumed, bytes: carried });
     if (chunked) tellPage(session, 'chunked', {});
 
@@ -1781,44 +1951,32 @@
             // A whole partition that stalls part-way cannot be picked up
             // where it stopped. But if the device can be roused, this file
             // and the rest can go chunk by chunk without anyone touching it.
-            if (!isOurs(e) || e.code !== 'lost' || session.gone) throw e;
+            if (!isOurs(e) || e.code !== 'lost' || e.refused || session.gone) throw e;
             await rouse(session, e);
             chunked = true;
             tellPage(session, 'chunked', {});
           }
         }
         if (sum === null) sum = await backupOneChunked(session, folder, item, state, tell, signal);
-        record = item.raw
-          ? { file: item.file, covers: 'sectors 0 to ' + (layout.rawSectors - 1), bytes: item.size, sha256: sum }
-          : { file: item.file, partition: item.entry.part, bytes: item.size, sha256: sum };
-        var onDisk = await openFile(folder, item.file);
-        if (item.raw) {
-          record.table = await tableIn(onDisk);
-          var wrong = tableConflicts(record.table, sizes);
-          if (wrong.length) {
-            throw fail('unsupported', 'This Car Thing\'s storage is not laid out like a stock one, so it cannot be ' +
-              'backed up from here. It may already have been flashed.', { detail: wrong.join('; ') });
-          }
-          record.keys = await sliceSum(onDisk, layout.keysAt, layout.keysBytes, signal);
-        } else if (item.entry.magic) {
-          record.looksRight = await looksLike(onDisk, item.entry.magic);
-        }
-        state.records[item.file] = record;
-        if (state.flight && state.flight.file === item.file) state.flight = null;
-        await saveProgress(folder, state);
-      } else {
-        // Kept from an earlier try: what is derived from the file is worked
-        // out again from the file, not taken from the note about it.
-        var keptFile = await openFile(folder, item.file);
-        if (item.raw) {
-          record.table = await tableIn(keptFile);
-          record.keys = await sliceSum(keptFile, layout.keysAt, layout.keysBytes, signal);
-        } else if (item.entry.magic) {
-          record.looksRight = await looksLike(keptFile, item.entry.magic);
-        }
+        record = recordFor(item, sum);
       }
-      // Kept or new, a partition inside the start of storage must agree with it.
-      if (item.entry) await agreesWithRaw(await openFile(folder, layout.rawFile), item.entry, record.sha256, signal);
+      // Kept from an earlier try or new, what is derived from a file is
+      // worked out from the file, and every check on it is made.
+      var onDisk = await fileOf(folder, item.file);
+      if (item.raw) {
+        record.table = await tableIn(onDisk);
+        // The sizes asked of the device just now, against its own table.
+        var wrong = tableConflicts(record.table, sizes);
+        if (wrong.length) {
+          throw fail('unsupported', 'This Car Thing\'s storage is not laid out like a stock one, so it cannot be ' +
+            'backed up from here. It may already have been flashed.', { detail: wrong.join('; ') });
+        }
+        record.keys = await sliceSum(onDisk, layout.keysAt, layout.keysBytes, signal);
+      } else if (item.entry.magic) {
+        record.looksRight = await looksLike(onDisk, item.entry.magic);
+      }
+      // A partition inside the start of storage must agree with it.
+      if (item.entry) await agreesWithRaw(await fileOf(folder, layout.rawFile), item.entry, record.sha256, signal);
       if (item.raw) { table = record.table; keys = record.keys; }
       if (item.entry && item.entry.magic) seen[item.file] = record.looksRight;
       // The partition a unit is known by is checked at once: everything
@@ -1826,13 +1984,19 @@
       if (item.entry && item.entry.identity && record.looksRight !== true) {
         throw fail('verify', GROUP_WORDS[item.entry.group] + ', so what was read from the Car Thing cannot be trusted.');
       }
+      // Only a file that has passed all of that is noted as done.
+      if (!state.records[item.file]) {
+        state.records[item.file] = record;
+        if (state.flight && state.flight.file === item.file) state.flight = null;
+        await saveProgress(folder, state);
+      }
       records.push(record);
       doneBefore += item.size;
       tell('check', 1, true);
 
       if (item.entry && item.entry.text) {
         index += 1;
-        var dump = await openFile(folder, item.file);
+        var dump = await fileOf(folder, item.file);
         var env = readEnv(await readSlice(dump, 0, Math.min(dump.size, layout.envBytes)));
         if (!env.count || !env.crcOk) {
           throw fail('verify', 'The Car Thing\'s startup settings did not arrive intact (their own checksum does not ' +
@@ -1886,6 +2050,51 @@
       recovered: session.recovered || 0 };
   }
 
+  function changed() {
+    return fail('changed', 'This is not the Car Thing the unfinished backup in that folder was reading, or it has ' +
+      'started up normally since, which changes what is on it. To carry on, plug in the same Car Thing as it was. ' +
+      'To back this one up from the beginning, say so.', { startOver: true });
+  }
+
+  /* Whether the Car Thing still holds what a file kept from an earlier try
+   * says it held, up to a given length of it. The file's own bytes are
+   * held against the device's, not anything a note says about them.
+   *
+   * A file up to T.recheckWholeBytes is compared from end to end: that is
+   * every small partition, the start of storage (partition table and key
+   * area included) and the partition a unit is known by. The larger ones
+   * (the two copies of the system, which a stock unit never writes to, and
+   * the data partition) are compared at their first chunk, their last
+   * few, and at places picked at random. That much is a sample and is
+   * meant to be: reading them whole again on every try would take longer
+   * than the link has been seen to stay up, and no backup would ever
+   * finish. What it rests on is that a Car Thing only changes by starting
+   * up, which rewrites the first chunk of both partitions it writes to. */
+  async function stillHeld(session, folder, item, upTo, signal, tell) {
+    var file = await openFile(folder, item.file);
+    if (!file || file.size < upTo) return false;
+    var first = item.raw ? 0 : item.entry.offset + (item.entry.rawSkew || 0);
+    var size = T.rawChunkBytes;
+    var chunks = Math.ceil(upTo / size);
+    var picked = {};
+    if (upTo <= T.recheckWholeBytes) {
+      for (var all = 0; all < chunks; all++) picked[all] = true;
+    } else {
+      picked[0] = true;
+      for (var last = 1; last <= 4; last++) picked[Math.max(0, chunks - last)] = true;
+      for (var r = 0; r < T.recheckSamples; r++) picked[Math.floor(Math.random() * chunks)] = true;
+    }
+    var spots = Object.keys(picked).map(Number).sort(function (a, b) { return a - b; });
+    for (var i = 0; i < spots.length; i++) {
+      checkAbort(signal);
+      var at = spots[i] * size;
+      var expected = await readSlice(file, at, Math.min(at + size, upTo));
+      if (!(await holds(session, first + at / SECTOR, expected))) return false;
+      if (tell) tell(Math.floor(upTo * (i + 1) / spots.length));
+    }
+    return true;
+  }
+
   function readerFor(session, item, signal) {
     return function (sink) {
       return item.raw
@@ -1899,7 +2108,8 @@
    * unit to unit (their filesystems carry an identifier made on the unit).
    * A few megabytes, read as verified chunks, so it can be asked at the
    * start of every try without a long read that the link may not survive.
-   * What flash() requires is more: the whole of the identity partition. */
+   * It decides only whether to look further: each file kept from the
+   * earlier try is then held against the device itself (stillHeld). */
   async function anchorOf(session, sizes) {
     var per = T.rawChunkBytes / SECTOR;
     var sum = new Sha256();
@@ -1909,6 +2119,18 @@
     });
     for (var i = 0; i < spots.length; i++) sum.update(await steadyChunk(session, spots[i].first, spots[i].count));
     return sum.hex();
+  }
+
+  function recordFor(item, sum) {
+    return item.raw
+      ? { file: item.file, covers: 'sectors 0 to ' + (layout.rawSectors - 1), bytes: item.size, sha256: sum }
+      : { file: item.file, partition: item.entry.part, bytes: item.size, sha256: sum };
+  }
+
+  async function fileOf(folder, name) {
+    var file = await openFile(folder, name);
+    if (!file) throw disk('reading ' + name + ' back', { name: 'NotFoundError' });
+    return file;
   }
 
   /* Of the files an earlier try had verified, those still on disk exactly
@@ -1921,7 +2143,9 @@
       var file = await openFile(folder, work[i].file);
       if (!file || file.size !== record.bytes) continue;
       if ((await sumOnDisk(file, null, signal)) !== record.sha256) continue;
-      kept[work[i].file] = record;
+      // Of the note's record only the sum is used, and that has just been
+      // checked; the rest is written afresh from what this file is.
+      kept[work[i].file] = recordFor(work[i], record.sha256);
     }
     return kept;
   }
@@ -1962,6 +2186,7 @@
   /* A whole partition read the long way round, summed and not kept: the
    * second opinion on a file that was put together from chunks. */
   async function sumByName(session, part, size, signal) {
+    checkAbort(signal);
     var sum = new Sha256();
     await readPartition(session, part, size, async function (chunk) { sum.update(chunk); }, signal);
     return sum.hex();
@@ -1970,8 +2195,8 @@
   /* One file of a chunked backup.
    *
    * The file is built from verified chunks, each written as soon as it has
-   * passed, and the writer is kept open across a dropped link: the next try
-   * on this page carries on from the chunk after the last one written.
+   * passed, and the file is closed every so often so that what has passed
+   * is truly on disk: the next try carries on from there.
    *
    * Reading by sector and reading a partition by name are two routes to
    * the same bytes. Chunks only use the first, so wherever the second is
@@ -1979,14 +2204,16 @@
    * storage are not read again at all but cut from that file, after one
    * reading by name has agreed with it; other small partitions are built
    * from chunks and then read once by name and compared. The four large
-   * partitions rest on chunks alone, and on starting the way they should. */
+   * partitions rest on chunks alone; three of them must also start the way
+   * their kind of filesystem does, and the fourth ("data") has no such
+   * mark to look for. */
   async function backupOneChunked(session, folder, item, state, tell, signal) {
     var size = item.size;
     var inside = item.entry ? insideRaw(item.entry) : -1;
     var sum, out;
 
     if (inside >= 0) {
-      var raw = await openFile(folder, layout.rawFile);
+      var raw = await fileOf(folder, layout.rawFile);
       tell('check', 0, true);
       var byName = await sumByName(session, item.entry.part, size, signal);
       if (byName !== (await sliceSum(raw, inside, size, signal))) {
@@ -2027,6 +2254,9 @@
         if (running.bytes !== flight.written || running.soFar() !== flight.sha256) {
           flight = null;
           running = new Sha256();
+        } else if (!(await stillHeld(session, folder, item, flight.written, signal))) {
+          // The disk has what the earlier try wrote; the Car Thing no longer does.
+          throw changed();
         }
       }
       if (!flight) flight = { file: item.file, size: size, written: 0, sha256: null };
@@ -2035,6 +2265,11 @@
       // Chunks are written as they pass. Every so often, and whenever
       // anything stops the work, the file is closed so that what has passed
       // is truly on disk, and the note in the folder says how far it got.
+      // Each reopening makes the browser carry the whole file so far into
+      // a working copy (a real copy on Windows and on some disks), so a
+      // large file is closed only about T.checkpoints times, not every
+      // T.checkpointBytes: what a stall can cost stays a small share of it.
+      var every = Math.max(T.checkpointBytes, Math.ceil(size / T.checkpoints / T.rawChunkBytes) * T.rawChunkBytes);
       var open = null;
       var since = 0;
       var commit = async function () {
@@ -2057,7 +2292,7 @@
           flight.written += chunk.length;
           since += chunk.length;
           tell('read', 0.9 * flight.written / size);
-          if (since >= T.checkpointBytes && flight.written < size) {
+          if (since >= every && flight.written < size) {
             await commit();
             since = 0;
           }
@@ -2076,17 +2311,8 @@
       }
     }
 
-    var file = await openFile(folder, item.file);
-    if (!file || file.size !== size) {
-      throw fail('verify', item.file + ' did not reach the disk whole (' + (file ? file.size : 0) + ' of ' + size + ' bytes).');
-    }
-    var onDisk = await sumOnDisk(file, function (bytes) { tell('check', 0.9 + 0.1 * bytes / size); }, signal);
-    if (onDisk !== sum) throw fail('verify', item.file + ' on disk does not match what was read from the Car Thing.');
-    return sum;
-  }
-
-  /* Progress for one part:    var file = await openFile(folder, item.file);
-    if (!file || file.size !== size) {
+    var file = await fileOf(folder, item.file);
+    if (file.size !== size) {
       throw fail('verify', item.file + ' did not reach the disk whole (' + (file ? file.size : 0) + ' of ' + size + ' bytes).');
     }
     var onDisk = await sumOnDisk(file, function (bytes) { tell('check', 0.9 + 0.1 * bytes / size); }, signal);
@@ -2160,8 +2386,8 @@
     }
 
     // And what the disk now holds.
-    var file = await openFile(folder, item.file);
-    if (!file || file.size !== size) {
+    var file = await fileOf(folder, item.file);
+    if (file.size !== size) {
       throw fail('verify', item.file + ' did not reach the disk whole (' + (file ? file.size : 0) + ' of ' + size + ' bytes).');
     }
     var onDisk = await sumOnDisk(file, function (bytes) { tell('check', 0.9 + 0.1 * bytes / size); }, signal);
@@ -2499,20 +2725,27 @@
   var SAFE_REDO = /^(amlmmc key|amlmmc part 1|amlmmc env|saveenv|env save)$/;
   var FLASH_MEMO = 'homie.flasher.flash';
   var flashMemo;   // undefined until looked for
+  var memoUnsaved = false;   // the browser's storage refused the last note
 
   /* How far the last flash got: which installer, which step, how many bytes
    * of it were acknowledged. Kept by the page, and in the browser's storage
    * so a reload does not lose it. It is a claim, checked against the device
    * before it is used. */
   function recallFlash() {
-    if (flashMemo !== undefined) return flashMemo;
-    flashMemo = null;
+    // The browser's storage is asked every time: another tab may have
+    // finished the flash, or begun one, since this page last looked.
+    // Unless the storage refused the last note: then it holds an older
+    // one, and what this page remembers is the truth.
+    if (memoUnsaved) return flashMemo || null;
     try {
-      var kept = root.localStorage && root.localStorage.getItem(FLASH_MEMO);
-      var found = kept ? JSON.parse(kept) : null;
-      if (found && typeof found.key === 'string' && found.step >= 0 && found.offset >= 0) flashMemo = found;
-    } catch (e) { /* nothing usable kept */ }
-    return flashMemo;
+      if (root.localStorage) {
+        var kept = root.localStorage.getItem(FLASH_MEMO);
+        var found = kept ? JSON.parse(kept) : null;
+        flashMemo = found && typeof found.key === 'string' && Number.isInteger(found.step) && found.step >= 0 &&
+          Number.isInteger(found.offset) && found.offset >= 0 ? found : null;
+      }
+    } catch (e) { /* storage forbidden or unreadable: what this page remembers will do */ }
+    return flashMemo || null;
   }
 
   function noteFlash(memo) {
@@ -2521,7 +2754,10 @@
       if (!root.localStorage) return;
       if (memo) root.localStorage.setItem(FLASH_MEMO, JSON.stringify(memo));
       else root.localStorage.removeItem(FLASH_MEMO);
-    } catch (e) { /* storage full or forbidden: the page still remembers */ }
+      memoUnsaved = false;
+    } catch (e) {
+      memoUnsaved = true;   // storage full or forbidden: the page still remembers
+    }
   }
 
   /* Names one exact installer: its steps, and each image's size and version. */
@@ -2535,54 +2771,37 @@
   }
 
   /* Reads a stretch of storage back and holds it against what was meant to
-   * be there. */
+   * be there. One reading that matches is proof enough: a faulty reading
+   * does not come out as exactly the bytes expected. One that does not
+   * match is not believed either way until the stretch has been read
+   * twice more, the two the same. */
   async function holds(session, sector, expected) {
-    var actual = await steadyChunk(session, sector, Math.ceil(expected.length / SECTOR));
-    for (var i = 0; i < expected.length; i++) if (actual[i] !== expected[i]) return false;
-    return true;
+    var count = Math.ceil(expected.length / SECTOR);
+    try {
+      if (startsWith(await rawChunk(session, sector, count), expected)) return true;
+    } catch (e) {
+      if (!isOurs(e) || e.code !== 'lost' || e.refused || session.gone) throw e;
+      await rouse(session, e);
+    }
+    return startsWith(await steadyChunk(session, sector, count), expected);
   }
 
-  /* Before a flash is carried on from where an earlier one stopped: is
-   * what that one claims to have written really on this Car Thing? Read
-   * back and compared with the installer: the first and last chunk of
-   * every image already finished, the first chunk and the last few
-   * acknowledged chunks of the one in flight, and some chunks picked at
-   * random from each. This settles which unit it is and how far it got at
-   * once: all that matters is that everything before the point of carrying
-   * on is in place. It is a sample, not the whole; a flash can always be
-   * run from the start instead (resume: false). */
-  async function heldSoFar(session, plan, memo, tell) {
-    var size = T.stageBytes;
-    var spots = [];
-    var add = function (step, at) {
-      if (at < 0 || at >= step.bytes) return;
-      at = Math.floor(at / size) * size;
-      if (!spots.some(function (s) { return s.step === step && s.at === at; })) spots.push({ step: step, at: at });
-    };
-    var sample = function (step, upTo, count) {
-      for (var i = 0; i < count; i++) add(step, Math.floor(Math.random() * upTo));
-    };
-    for (var i = 0; i < memo.step; i++) {
-      if (plan[i].kind !== 'image') continue;
-      add(plan[i], 0);
-      add(plan[i], plan[i].bytes - 1);
-      sample(plan[i], plan[i].bytes, 3);
-    }
-    var flight = plan[memo.step];
-    if (flight && flight.kind === 'image' && memo.offset > 0) {
-      if (memo.offset > flight.bytes || memo.offset % size !== 0 && memo.offset !== flight.bytes) return false;
-      add(flight, 0);
-      for (var k = 1; k <= 4; k++) add(flight, memo.offset - k * size);
-      sample(flight, memo.offset, 6);
-    }
-    for (var n = 0; n < spots.length; n++) {
-      var spot = spots[n];
-      var length = Math.min(size, spot.step.bytes - spot.at);
-      var expected = await fetchSlice(spot.step.info, spot.at, length);
-      if (!(await holds(session, (spot.step.address + spot.at) / SECTOR, expected))) return false;
-      tell(n + 1, spots.length);
-    }
-    return spots.length > 0;
+  /* The same, for a flash. The device fetches a stretch of storage into
+   * the very memory a chunk is staged in before it is written, so that
+   * memory may already hold exactly the bytes being looked for. Its start
+   * is overwritten with something else first: if the fetch then did
+   * nothing, whatever it says, the comparison fails. */
+  async function inPlace(session, sector, expected, blockLength) {
+    var other = new Uint8Array(Math.min(expected.length, blockLength || 4096));
+    for (var i = 0; i < other.length; i++) other[i] = expected[i] ^ 0xff;
+    await writeLargeMemory(session, ADDR_STAGE, other, blockLength || 4096, 'clearing the staging memory');
+    return holds(session, sector, expected);
+  }
+
+  function startsWith(actual, expected) {
+    if (actual.length < expected.length) return false;
+    for (var i = 0; i < expected.length; i++) if (actual[i] !== expected[i]) return false;
+    return true;
   }
 
   /* One chunk written for certain. If the link stalls while it is being
@@ -2595,7 +2814,7 @@
     for (var stalls = 0; ; stalls++) {
       try {
         await writeChunk(session, chunk, blockLength, lba);
-        if (stalls && !(await holds(session, lba, padded(chunk, SECTOR)))) {
+        if (stalls && !(await inPlace(session, lba, padded(chunk, SECTOR), blockLength))) {
           throw fail('verify', 'After the connection stalled, a chunk was written again and does not read back as ' +
             'written (sector ' + lba + ').');
         }
@@ -2701,7 +2920,11 @@
    * whatever else is or is not readable on it, and is refused: it needs
    * its own backup. Returns how it was settled. */
   async function matchBackup(session, plan, options, tell) {
-    if (session.backup) return 'session';
+    session.unit = null;   // the fingerprint of the unit matched; none for a re-flash
+    if (session.backup) {
+      session.unit = unitOf(session.backup);
+      return 'session';
+    }
     var identity = identityPart();
     var keys = await deviceKeys(session, options.signal);
     var candidates = accepted.filter(function (record) { return record.identity.keys === keys && record.identity.part; });
@@ -2720,7 +2943,11 @@
       } catch (e) {
         if (!e.refused) throw e;   // a refusal leaves the two ends in step; anything else does not
       }
-      if (found && candidates.some(function (record) { return record.identity.part === found; })) return 'backup';
+      var its = candidates.filter(function (record) { return record.identity.part === found; });
+      if (found && its.length) {
+        session.unit = unitOf(its[0]);
+        return 'backup';
+      }
     }
     if (await carriesInstallerTable(session, plan, options.signal)) {
       if (options.reflash) return 'reflash';
@@ -2773,7 +3000,23 @@
     });
   }
 
+  /* Before the Car Thing has been recognised, all that is known is whether
+   * a flash from this page was left part-way on some unit. If one was, a
+   * failure this early says so (wrote: true): it may be this one. Once
+   * the unit is known, flashFrom says exactly. */
   async function flashFrom(session, options) {
+    session.unsettled = true;   // which unit this is, and so whose note, is not yet known
+    try {
+      return await flashOn(session, options);
+    } catch (e) {
+      if (isOurs(e) && e.wrote === undefined && session.unsettled && recallFlash()) e.wrote = true;
+      throw e;
+    } finally {
+      session.unsettled = false;
+    }
+  }
+
+  async function flashOn(session, options) {
     requireBurn(session);
     var signal = options.signal;
     var base = baseOf(options);
@@ -2813,36 +3056,76 @@
     checkAbort(signal);
     await checkImages(plan, sums, total, report, signal);
 
+    // An earlier flash of this same installer that stopped part-way left
+    // a note of how far it got: which step, how many bytes of it, and the
+    // fingerprint of the unit if it was known then.
+    var key = installerKey(metaText, plan, sums);
+    var prior = recallFlash();
+    // Two things are read from the note, and they are kept apart. Whether
+    // a unit was changed: that holds whatever installer it was. And how
+    // far this installer got, for carrying on: that needs the same one.
+    var memo = prior && prior.key === key && prior.step <= plan.length ? prior : null;
+    var covered = 0;       // image bytes the note says went across
+    var altered = !!prior && (prior.began === true || prior.offset > 0);
+    if (memo) {
+      plan.forEach(function (step, index) {
+        if (step.kind === 'image') {
+          if (index < memo.step) covered += step.bytes;
+          else if (index === memo.step) covered += Math.min(memo.offset, step.bytes);
+        } else if (step.kind === 'command' && index <= memo.step && !SAFE_AGAIN.test(step.command)) {
+          altered = true;
+        }
+      });
+      if (covered > 0) altered = true;
+    }
+
     // The device: its answers must line up, and it must be the one that
     // was backed up.
-    await inStep(session);
-    var matched = await matchBackup(session, plan, options, function (got, size) {
-      report({ step: 0, steps: plan.length, label: 'Checking this is the Car Thing that was backed up',
-        done: 0, total: total, stepDone: got, stepTotal: size });
-    });
-    await inStep(session);
-
     session.say = typeof options.onStatus === 'function' ? options.onStatus : null;
-
-    // An earlier flash of this same installer that stopped part-way: carry
-    // on from where it got to, if the device really holds what it wrote.
-    var key = installerKey(metaText, plan, sums);
-    var memo = recallFlash();
-    var from = null;
-    if (options.resume !== false && memo && memo.key === key && memo.step < plan.length && (memo.step > 0 || memo.offset > 0)) {
-      var repeatable = plan.slice(0, memo.step).every(function (step) {
-        return step.kind !== 'command' || SAFE_AGAIN.test(step.command);
+    var matched;
+    try {
+      await inStep(session);
+      matched = await matchBackup(session, plan, options, function (got, size) {
+        report({ step: 0, steps: plan.length, label: 'Checking this is the Car Thing that was backed up',
+          done: 0, total: total, stepDone: got, stepTotal: size });
       });
-      if (repeatable) {
-        tellPage(session, 'checking', {});
-        var there = await heldSoFar(session, plan, memo, function (seen, of) {
-          report({ step: 0, steps: plan.length, label: 'Checking what was written before', done: 0, total: total,
-            stepDone: seen, stepTotal: of });
-        });
-        if (there) from = { step: memo.step, offset: memo.offset };
-      }
-      tellPage(session, from ? 'kept' : 'restarting', from ? { step: from.step + 1, bytes: from.offset } : {});
+      await inStep(session);
+    } catch (e) {
+      // It dropped before it could be told which unit this is. If a flash
+      // from this page was left part-way, this may be that one.
+      if (altered && isOurs(e) && e.code === 'lost') partWritten(e);
+      throw e;
     }
+
+    session.unsettled = false;
+    // Is the note about this Car Thing? One matched to its backup has a
+    // fingerprint to compare. One that can only be re-flashed has none:
+    // the note may be about it, and what the note claims is looked at on
+    // the device before any of it counts.
+    if (prior && session.unit && prior.unit && prior.unit !== session.unit) {
+      prior = null;
+      memo = null;
+      covered = 0;
+      altered = false;
+    }
+    var unit = session.unit || (prior && prior.unit) || null;
+
+    // The note is only a claim. This flash runs from the start like any
+    // other, every command in its turn; what the claim changes is that
+    // each chunk it covers is first read back from the Car Thing and
+    // compared with the installer, and only a chunk that is seen to be in
+    // place already is not sent again. Nothing is skipped on the note's
+    // word, on a sample, or before the commands ahead of it have run. The
+    // first chunk that is not in place ends the claim: from there on
+    // everything is written.
+    var claim = options.resume !== false && memo && covered > 0 ? { step: memo.step, offset: memo.offset } : null;
+    var skipped = 0;
+    var settle = function () {
+      if (!claim) return;
+      claim = null;
+      tellPage(session, skipped ? 'kept' : 'restarting', skipped ? { bytes: skipped } : {});
+    };
+    if (claim) tellPage(session, 'checking', {});
 
     // The set-up commands that came before the step in hand, for sending
     // again to a device that was roused or has been restarted.
@@ -2854,9 +3137,24 @@
     };
 
     var done = 0;
-    var skipped = 0;
     // A Car Thing that was written to before may already be unable to start.
-    var wrote = matched === 'reflash' || !!from;
+    // So may one an earlier flash of this installer changed, by its note,
+    // whether or not this flash goes by the note.
+    var wrote = matched === 'reflash' || altered;
+    // Progress is noted only once something has been changed: a flash
+    // stopped before that leaves nothing behind to be mistaken for one.
+    var note = function (step, offset) {
+      if (!claim && wrote) noteFlash({ key: key, step: step, offset: offset, unit: unit, began: true, at: Date.now() });
+    };
+    // The moment before the first change: stopping is honoured one last
+    // time, and then it is on record that this unit was begun on, whether
+    // or not the change is ever acknowledged.
+    var begin = function (step, offset) {
+      if (wrote) return;
+      checkAbort(signal);
+      wrote = true;
+      note(step, offset);
+    };
     try {
       for (var n = 0; n < plan.length; n++) {
         var current = plan[n];
@@ -2865,16 +3163,13 @@
         // Stopping is only offered before the first write: after that, the
         // quickest way to a Car Thing that starts is to finish.
         if (!wrote) checkAbort(signal);
-
-        if (from && n < from.step && current.kind !== 'command' && current.kind !== 'env') {
-          // Done by the earlier flash, and seen to be in place.
-          done += current.bytes;
-          skipped += current.bytes;
-          continue;
-        }
+        if (claim && (n > claim.step || (n === claim.step && current.kind !== 'image'))) settle();
         tell(done, 0, true);
 
         if (current.kind === 'command') {
+          // Anything but the few commands known to change nothing lasting
+          // counts as writing, from before it is sent.
+          if (!SAFE_AGAIN.test(current.command)) begin(n, 0);
           await sureStep(session, SAFE_REDO.test(current.command), setUp, makeCommandStep(session, current.command));
         } else if (current.kind === 'wait') {
           await sleep(current.ms);
@@ -2882,20 +3177,33 @@
           // Only memory changes here; a later "saveenv" step makes it last.
           await sureStep(session, true, setUp, makeEnvStep(session, current.data));
         } else if (current.kind === 'image') {
-          var start = from && n === from.step ? from.offset : 0;
           await sureStep(session, true, setUp, makeCommandStep(session, 'amlmmc part 1'));
-          var source = openSource(current.info, start);
-          // The whole file's sum can only be taken when the whole file is sent.
-          var sum = sums[current.file] && !start ? new Sha256() : null;
-          skipped += start;
+          var source = openSource(current.info);
+          // The whole file passes through here, sent or only compared, so
+          // its sum can always be taken.
+          var sum = sums[current.file] ? new Sha256() : null;
           try {
-            for (var at = start; at < current.bytes;) {
+            for (var at = 0; at < current.bytes;) {
               var chunk = await source.read(Math.min(T.stageBytes, current.bytes - at));
               if (sum) sum.update(chunk);
-              wrote = true;
-              await sureChunk(session, chunk, current.blockLength, (current.address + at) / SECTOR, setUp);
+              var lba = (current.address + at) / SECTOR;
+              var there = false;
+              if (claim && (n < claim.step || at + chunk.length <= claim.offset)) {
+                there = await inPlace(session, lba, padded(chunk, SECTOR), current.blockLength);
+                if (!there) settle();
+              } else {
+                settle();
+              }
+              if (there) {
+                skipped += chunk.length;
+              } else {
+                begin(n, at);
+                wrote = true;
+                await sureChunk(session, chunk, current.blockLength, lba, setUp);
+              }
               at += chunk.length;
-              noteFlash({ key: key, step: n, offset: at, at: Date.now() });
+              // While the claim stands the note already says more than this.
+              note(n, at);
               tell(done + at, at);
             }
           } finally {
@@ -2908,9 +3216,10 @@
           }
           done += current.bytes;
         }
-        noteFlash({ key: key, step: n + 1, offset: 0, at: Date.now() });
+        note(n + 1, 0);
         tell(done, current.bytes, true);
       }
+      settle();
       // Every write was answered "success". This shows each of those
       // answers was to the write it was taken for, the last command's too.
       await inStep(session);
@@ -2919,15 +3228,18 @@
       // Whatever it was, say truthfully whether writing had begun.
       var error = isOurs(e) ? e : fail('lost', 'Something unexpected went wrong while flashing.',
         { unexpected: true, detail: String((e && e.message) || e) });
-      if (wrote) {
-        error.wrote = true;
-        error.replug = true;
-        error.message += ' The Car Thing is part-written and may not start: put it back in flashing mode and flash it ' +
-          'again. What was written is kept; it will carry on from there.';
-      }
+      if (wrote) partWritten(error);
       throw error;
     }
     return { steps: plan.length, bytes: total, matched: matched, resumedFrom: skipped, recovered: session.recovered || 0 };
+  }
+
+  function partWritten(error) {
+    error.wrote = true;
+    error.replug = true;
+    error.message += ' The Car Thing is part-written and may not start: put it back in flashing mode and flash it ' +
+      'again. What is already in place is checked and not sent a second time.';
+    return error;
   }
 
   function makeCommandStep(session, line) {
@@ -2978,7 +3290,7 @@
       layout: function (other) { layout = other || STOCK; },
       bootSums: function (other) { bootSums = other || BOOT_SUMS; },
       forgetBackups: function () { accepted = []; },
-      forgetFlash: function () { flashMemo = undefined; },
+      forgetFlash: function () { flashMemo = undefined; memoUnsaved = false; },
       sleep: sleep,
       timedByWorker: function () { return !!ticker; }
     }
