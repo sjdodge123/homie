@@ -148,12 +148,13 @@ The hub's own description of each is at the top of
 ## What to keep, and upgrading
 
 The containers hold nothing. Everything worth keeping is in the two data
-folders:
+folders and one volume Docker makes for the hub:
 
 | Folder | What it holds | If it is lost |
 |---|---|---|
 | `data/music-assistant` | Everything Music Assistant knows: its account, the sign-ins to your streaming services, speaker settings, and the access token the hub uses. | Music Assistant is set up again from nothing, and the hub needs a new token. |
-| `data/firmware` | Panel firmware published to this hub, and the `upload-token` file if you use one. Empty until somebody publishes a build. It is the only thing the hub itself stores. | Panels are offered no updates until a build is published again. |
+| `data/firmware` | Panel firmware published to this hub, and the `upload-token` file if you use one. Empty until somebody publishes a build. | Panels are offered no updates until a build is published again. |
+| the `homie-state` volume | The names you have given your panels. Docker makes it by itself; `docker compose down -v` deletes it. | Every panel goes back to "Panel 1", "Panel 2", and so on. |
 
 Keep `.env` too. To upgrade:
 

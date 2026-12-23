@@ -15,8 +15,20 @@
  * The state object
  * ----------------
  *   connected    boolean. False while the hub cannot be reached.
- *   me           this screen: { id, name, label }. name is the person's name
- *                on a phone, null on a shared panel or board.
+ *   me           this screen: { id, name, label, panel }. name is the
+ *                person's name on a phone, null on a shared panel or board.
+ *                label is what the screen is called. For a Car Thing the
+ *                hub keeps a name for, label is that name and changes when
+ *                somebody renames it; panel is then its id in panels below,
+ *                and null on every other screen.
+ *   panels       every Car Thing the hub has met, connected now or not, in
+ *                order of name:
+ *                  { id, name, named, connected, zone, firstSeen, lastSeen }
+ *                named is false while the name is one the hub made up
+ *                ("Panel 2"). zone is the id of the speaker it is tuned in
+ *                to, or null. firstSeen and lastSeen are Date.now() values;
+ *                lastSeen is when it last connected or went away. Changed
+ *                with hub.renamePanel and hub.forgetPanel.
  *   zone         the speaker this screen is tuned in to, { id, name, kind },
  *                or null before it has tuned in.
  *   zones        every speaker on offer:
@@ -173,7 +185,8 @@
   H.emptyState = function () {
     return {
       connected: true,
-      me: { id: '', name: null, label: '' },
+      me: { id: '', name: null, label: '', panel: null },
+      panels: [],
       zone: null,
       zones: [],
       displays: [],

@@ -453,6 +453,24 @@
 }
 .hp-head h2 { margin: 0; font-size: 22px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hp-head span { flex: 0 0 auto; margin-left: 12px; font-size: 14px; color: var(--ink-2); font-family: var(--mono); }
+/* Which panel this is, on the speakers screen: a name tag beside the heading.
+   A name too long for the room is cut short; the heading never is. */
+.hp-me {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  padding: 2px 8px;
+  border: 2px solid var(--line);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hp-me b { color: var(--ink); font-weight: 700; }
+.hp-zones .hp-head h2 { flex: 0 0 auto; margin-right: 12px; }   /* the heading is never the one cut */
 .hp-list {
   height: 298px;
   overflow-y: auto;

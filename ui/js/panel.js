@@ -66,6 +66,13 @@
  * The board on a television is not offered here: see ui/README.md, "The
  * board on a screen".
  *
+ * Which panel this is: a Car Thing the hub keeps a name for (state.me.panel
+ * is set) shows that name on the speakers screen, "This is Bar", beside the
+ * heading. It is the hub's to give and anyone's to change from the hub's
+ * pages; when it changes, Homie says the new one, so the person renaming
+ * panels can see which one they have just named. A panel the hub keeps no
+ * name for shows nothing extra.
+ *
  * After a spell with no input (opts.saverMs, 0 for never) the whole screen
  * goes to Homie (screensaver.js). The input that wakes it only wakes it.
  * The DOM is built once and then patched; nothing re-renders unless the
@@ -273,6 +280,13 @@
     var zonesScr = el('section', 'hp-screen hp-zones');
     var zHead = el('div', 'hp-head');
     zHead.appendChild(el('h2', null, 'Tune in to a speaker'));
+    // This panel's own name, when the hub keeps one for it.
+    var zMe = el('div', 'hp-me');
+    zMe.appendChild(document.createTextNode('This is '));
+    var zMeName = el('b');
+    zMe.appendChild(zMeName);
+    zMe.style.display = 'none';
+    zHead.appendChild(zMe);
     var zMeta = el('span');
     zHead.appendChild(zMeta);
     var zList = el('div', 'hp-list');
@@ -1035,6 +1049,12 @@
         });
         keys['zones.sel'] = null;
       }
+      var mine = s.me.panel ? s.me.label : '';
+      if (changed('zones.me', mine)) {
+        setText(zMeName, mine);
+        zMe.style.display = mine ? '' : 'none';
+        keys['zones.sel'] = null;
+      }
       if (ui.zoneCursor >= s.zones.length) ui.zoneCursor = Math.max(0, s.zones.length - 1);
       if (changed('zones.sel', ui.zoneCursor)) {
         for (var i = 0; i < zList.children.length; i++) zList.children[i].classList.toggle('is-sel', i === ui.zoneCursor);
@@ -1042,7 +1062,10 @@
         // Four rows fit. With more, say where the highlight is, because the
         // list scrolls without a scroll bar.
         var n = s.zones.length;
-        setText(zMeta, n > 4 ? (ui.zoneCursor + 1) + ' of ' + n : (n === 1 ? '1 speaker' : n + ' speakers'));
+        // The count gives way to the panel's name: with four or fewer the
+        // rows are all in view and can be counted.
+        setText(zMeta, n > 4 ? (ui.zoneCursor + 1) + ' of ' + n : (mine ? '' : (n === 1 ? '1 speaker' : n + ' speakers')));
+        zMeta.style.display = zMeta.textContent ? '' : 'none';
       }
     }
 
@@ -1238,6 +1261,13 @@
       // they close by themselves starts now, not when the button was let go.
       if (s.voice.phase === 'results' && prev.voice.phase !== 'results' && s.voice.owner === hub.id) ui.rearm = true;
       var fresh = !!e && (!prev.event || prev.event.seq !== e.seq);
+      // Somebody has given this panel another name. Say it, on whatever
+      // screen is up, so they can see which panel it was. Not when the name
+      // only arrives because the hub has just been found again.
+      if (s.me.panel && prev.me.panel === s.me.panel && s.connected && prev.connected && s.me.label !== prev.me.label) {
+        if (saver && saver.active()) saver.wake();
+        homie.say('This panel is now called ' + s.me.label + '.', 8000);
+      }
       // What was starting has begun, or has given up.
       if (prev.starting && !s.starting) {
         if (ui.goNow !== null) {

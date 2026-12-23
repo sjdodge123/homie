@@ -11,6 +11,12 @@
  *   var house = H.createMockHouse();
  *   var hub = house.connect({ label: 'Hall panel', guest: null, zone: 'downstairs' });
  *
+ * connect() also takes panel, the id a Car Thing gives to say which panel it
+ * is. The house then keeps a name for it as the real hub does (see "Panels
+ * and their names" in hub/PROTOCOL.md): state.me.label is that name and
+ * state.panels lists it. The house starts out knowing three pretend panels,
+ * so a page that lists them has something to show.
+ *
  * The real hub client (hub-client.js) hands each screen an object of the
  * same shape, so the views cannot tell which one they have:
  *
@@ -30,6 +36,10 @@
  *   hub.voiceStop()                stop listening and search for what was heard
  *   hub.voiceCancel()              leave voice search
  *   hub.voicePick(index, done)     queue one of the voice results
+ *   hub.renamePanel(id, name, done)   name one of state.panels; done hears
+ *                                  { ok: true, name, named } or { ok: false, text }
+ *   hub.forgetPanel(id, done)      drop one that is not connected; done hears
+ *                                  { ok: true } or { ok: false, text }
  *   hub.onNotice(fn)               fn({ text, kind }) when a song this screen
  *                                  asked for was not added ('notAdded'), or
  *                                  would not start on a quiet speaker ('stalled')
@@ -164,6 +174,76 @@
       };
     }
 
+    /* ---- Panels and their names ---------------------------------------- */
+    /* The same rules as the real hub (hub/homie_hub/panels.py), so a page
+       built against this behaves the same against that. Three pretend
+       panels are known from the start: one here now, two that are not. */
+    var NAME_MAX = 30, MINUTE = 60000, DAY = 24 * 60 * MINUTE;
+    var panels = {
+      'pretend-panel-kitchen': { name: 'Kitchen wall', named: true, firstSeen: Date.now() - 40 * DAY, lastSeen: Date.now() - 3 * 60 * MINUTE, here: 'kitchen' },
+      'pretend-panel-new': { name: 'Panel 2', named: false, firstSeen: Date.now() - 2 * DAY, lastSeen: Date.now() - 20 * MINUTE, here: null },
+      'pretend-panel-shed': { name: 'Shed', named: true, firstSeen: Date.now() - 30 * DAY, lastSeen: Date.now() - 9 * DAY, here: null }
+    };
+    function tidyName(v) {
+      return String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX).trim();
+    }
+    function defaultName(butNot) {
+      var used = {};
+      Object.keys(panels).forEach(function (id) { if (id !== butNot) used[panels[id].name.toLowerCase()] = 1; });
+      var n = 1;
+      while (used['panel ' + n]) n++;
+      return 'Panel ' + n;
+    }
+    /* The speaker a panel is on when it is connected, else undefined. A
+       pretend panel is "connected" while its here is set. */
+    function panelZone(id) {
+      var mine = conns.filter(function (c) { return c.panel === id; })[0];
+      if (mine) return mine.zoneId || null;
+      return panels[id] && panels[id].here ? panels[id].here : undefined;
+    }
+    function meetPanel(id) {
+      if (!/^[A-Za-z0-9_-]{8,64}$/.test(String(id || ''))) return null;
+      if (panels[id]) panels[id].lastSeen = Date.now();
+      else panels[id] = { name: defaultName(), named: false, firstSeen: Date.now(), lastSeen: Date.now(), here: null };
+      return id;
+    }
+    function panelList() {
+      return Object.keys(panels).map(function (id) {
+        var p = panels[id], zone = panelZone(id);
+        return {
+          id: id, name: p.name, named: p.named, connected: zone !== undefined, zone: zone || null,
+          firstSeen: p.firstSeen, lastSeen: p.lastSeen
+        };
+      }).sort(function (a, b) {
+        var x = a.name.toLowerCase(), y = b.name.toLowerCase();
+        return x < y ? -1 : x > y ? 1 : (a.id < b.id ? -1 : 1);
+      });
+    }
+    var UNKNOWN_PANEL = 'That panel is not one this hub knows.';
+    function renamePanel(id, name) {
+      var p = panels[id];
+      if (!p) return { ok: false, text: UNKNOWN_PANEL };
+      name = tidyName(name);
+      if (!name) {
+        if (p.named) { p.named = false; p.name = defaultName(id); }
+      } else {
+        var taken = Object.keys(panels).some(function (other) {
+          return other !== id && panels[other].name.toLowerCase() === name.toLowerCase();
+        });
+        if (taken) return { ok: false, text: 'Another panel is already called ' + name + '.' };
+        p.name = name; p.named = true;
+      }
+      return { ok: true, name: p.name, named: p.named };
+    }
+    function forgetPanel(id) {
+      if (!panels[id]) return { ok: false, text: UNKNOWN_PANEL };
+      if (panelZone(id) !== undefined) {
+        return { ok: false, text: 'That panel is connected now. It can be forgotten once it is unplugged.' };
+      }
+      delete panels[id];
+      return { ok: true };
+    }
+
     var zones = ZONES.map(function (def) {
       return { def: def, s: blankZoneState(), history: [], timers: [], startTimer: null, tempo: null, genres: undefined };
     });
@@ -201,7 +281,12 @@
       var base = z ? z.s : blankZoneState();
       return Object.assign({}, base, {
         connected: true,
-        me: { id: conn.id, name: conn.guest, label: conn.label },
+        me: {
+          id: conn.id, name: conn.guest,
+          label: conn.panel && panels[conn.panel] ? panels[conn.panel].name : conn.label,
+          panel: conn.panel && panels[conn.panel] ? conn.panel : null
+        },
+        panels: panelList(),
         zone: z ? { id: z.def.id, name: z.def.name, kind: z.def.kind } : null,
         zones: summaries(conn),
         displays: casting.on ? displays.map(function (d) {
@@ -414,6 +499,7 @@
         label: opts.label || 'Screen',
         guest: opts.guest || null,   // a person's name, for phones
         phone: !!opts.phone,
+        panel: opts.phone ? null : meetPanel(opts.panel),   // which Car Thing this is, if it says
         zoneId: null,
         adding: null,                // { title, at } while this screen's own add is unanswered
         notices: [],
@@ -674,6 +760,19 @@
         },
         showBoard: function (displayId, zoneId, done) { showBoard(conn, displayId, zoneId, done); return true; },
         stopBoard: function (displayId, done) { stopBoard(displayId, done); return true; },
+        /* Answered a moment later, as the real hub's are. */
+        renamePanel: function (id, name, done) {
+          var result = renamePanel(String(id), name);
+          if (result.ok) broadcast();
+          if (done) setTimeout(function () { done(result); }, 0);
+          return true;
+        },
+        forgetPanel: function (id, done) {
+          var result = forgetPanel(String(id));
+          if (result.ok) broadcast();
+          if (done) setTimeout(function () { done(result); }, 0);
+          return true;
+        },
         onNotice: function (fn) {
           conn.notices.push(fn);
           return function () {
@@ -710,6 +809,7 @@
         disconnect: function () {
           var i = conns.indexOf(conn);
           if (i >= 0) conns.splice(i, 1);
+          if (conn.panel && panels[conn.panel]) panels[conn.panel].lastSeen = Date.now();
           broadcast();
         }
       };
@@ -747,6 +847,17 @@
       casting: function (patch) { Object.assign(casting, patch || {}); broadcast(); return casting; },
       display: setDisplay,
       displays: function () { return displays.map(function (d) { return Object.assign({}, d); }); },
+      /* Demo and pretend hub only: make one of the pretend panels come or
+         go. house.panelHere('pretend-panel-shed', 'kitchen') connects it,
+         tuned in to that speaker; house.panelHere(id, null) unplugs it. */
+      panelHere: function (id, zoneId) {
+        var p = panels[id];
+        if (!p) return false;
+        p.here = zoneId && zoneById(zoneId) ? zoneId : null;
+        p.lastSeen = Date.now();
+        broadcast();
+        return true;
+      },
       zones: ZONES,
       guests: GUESTS,
       catalogue: CATALOGUE

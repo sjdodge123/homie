@@ -9,7 +9,10 @@
 # It checks that the hub is not running as root, answers its health check,
 # sends a phone and a desktop to their own pages, serves every script those
 # pages ask for, leaves out the development tools, can save a firmware file,
-# and that Docker's own health check comes to "healthy".
+# can write where it keeps the names of panels, and that Docker's own health
+# check comes to "healthy". Then it starts the image once more with a
+# firmware folder that belongs to somebody else, as on a NAS, and checks that
+# the hub runs as that user and can still write in both places.
 #
 # The workflow that publishes the image runs this first and publishes nothing
 # if it fails.
@@ -124,6 +127,12 @@ saved = fetch("/homie/firmware/cache/nix-cache-info")
 check("the hub can save into its firmware folder", status == 200 and saved[2] == b"StoreDir: /nix/store\n",
       f"answer {status}")
 
+import os
+
+state = os.stat("/state")
+check("the folder for panel names belongs to the hub's user", str(state.st_uid) == uid,
+      f"owner {state.st_uid}, hub {uid}")
+
 sys.exit(1 if failed else 0)
 PY
 
@@ -136,5 +145,25 @@ for _ in $(seq 1 75); do
 done
 [ "$state" = "healthy" ] || fail "Docker's health check says \"$state\""
 echo "  ok      Docker's health check says healthy"
+
+# A firmware folder owned by a user the image has never heard of, as a NAS
+# hands out. The hub must run as that user, and the folder for panel names,
+# which Docker made, must have been handed to the same user.
+cleanup
+other=1026
+docker run -d --name "$name" \
+  -e MA_TOKEN=not-a-real-token \
+  -e MA_URL=http://127.0.0.1:9 \
+  -e HOMIE_CAST=off \
+  --tmpfs "/firmware:uid=$other,gid=100,mode=0755" \
+  "$image" >/dev/null
+sleep 3
+[ "$(docker inspect -f '{{.State.Running}}' "$name")" = "true" ] || fail "the container stopped when its firmware folder belonged to user $other"
+runs_as="$(docker exec "$name" awk '/^Uid:/ {print $2}' /proc/1/status)"
+[ "$runs_as" = "$other" ] || fail "the hub runs as user $runs_as, not as the firmware folder's owner ($other)"
+echo "  ok      the hub runs as the firmware folder's owner (user $other)"
+docker exec --user "$other:100" "$name" sh -c 'touch /state/.check && rm /state/.check && touch /firmware/.check && rm /firmware/.check' \
+  || fail "user $other cannot write in /state or /firmware"
+echo "  ok      that user can write in both folders"
 
 echo "The image passed."

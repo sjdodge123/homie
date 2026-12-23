@@ -23,7 +23,7 @@ python3 -m http.server 8377 --bind 127.0.0.1
 | --- | --- |
 | `index.html` | The demo: the 800 by 480 panel in a frame, with a second screen beside it (a guest's phone, another panel, or the board at 1280 by 720 or 1024 by 600) and controls for every screen, mood and guest action. Both screens react together when they are tuned in to the same speaker. |
 | `characters.html` | The character takes side by side, idle and dancing, with every mood. |
-| `panel.html` | The bare panel and nothing else. This is the page a device would load. It starts on the tune-in screen and remembers the speaker. `?label=Hall%20panel` names the panel to the hub. The mouse pointer is hidden; `?pointer=1` brings it back on a desktop. |
+| `panel.html` | The bare panel and nothing else. This is the page a device would load. It starts on the tune-in screen and remembers the speaker. `?label=Hall%20panel` names the panel to the hub; a Car Thing adds `?panel=<id>`, which says which panel it is, and the hub then gives it a name of its own, shown on the speakers screen (see "Panels and their names" in `hub/PROTOCOL.md`). The mouse pointer is hidden; `?pointer=1` brings it back on a desktop. |
 | `phone.html` | The bare phone layout, portrait. `?name=Sam` sets whose phone it is. |
 | `board.html` | The bare big-screen board, filling the window. `?zone=kitchen` picks the speaker; without it the board shows a speaker that is playing. The mouse pointer is hidden here too (`?pointer=1`). |
 | `desktop.html` | Homie in a laptop or desktop window, for a mouse and a keyboard: speakers, now playing, up next, typed and spoken search and Homie on one screen. Space plays and pauses, the arrow keys change the volume, `/` goes to search and Escape leaves it. It remembers the speaker. `?label=Study%20laptop` names it to the hub. **Add a Car Thing** at the top (or `?setup=1`) is the guided way to turn a stock Car Thing into a panel over USB. See "The desktop page" and "Add a Car Thing" below. |
@@ -887,7 +887,8 @@ Documented in full at the top of `js/state.js`. In short:
 ```js
 {
   connected: true,
-  me: { id, name, label },         // this screen; name is the person, on a phone
+  me: { id, name, label, panel },  // this screen; name is the person, on a phone; panel is a Car Thing's id
+  panels: [ { id, name, named, connected, zone, firstSeen, lastSeen } ],   // every Car Thing the hub has met
   zone: { id, name, kind },        // the speaker tuned in to, or null
   zones: [ { id, name, kind, playback, title, listeners, elsewhere } ],   // every speaker
         // elsewhere: null, or { app, playback, title } while another app has that speaker

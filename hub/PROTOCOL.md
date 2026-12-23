@@ -26,6 +26,10 @@ Sent once, first. `kind` is `panel`, `phone` or `board`. `name` is the
 person's name on a phone and `null` on a shared screen. `zone` is the speaker
 to tune in to straight away, or `null`.
 
+A Car Thing may add `"panel"`, the id that says which panel it is: see
+"Panels and their names" below. It is optional, and a screen that leaves it
+out is treated as screens always were.
+
 ```json
 {"t": "cmd", "id": 7, "name": "setVolume", "args": {"volume": 55}}
 ```
@@ -49,6 +53,8 @@ same id. Commands and their arguments:
 | `voiceStart`, `voiceStop`, `voiceCancel` | | |
 | `voicePick` | `index` | index into `state.voice.results` |
 | `setName` | `name` | change the guest name of this screen |
+| `renamePanel` | `panel`, `name` | name a panel; see "Panels and their names" |
+| `forgetPanel` | `panel` | drop a panel that has gone for good |
 
 ```json
 {"t": "ping", "at": 1766350000000}
@@ -198,6 +204,116 @@ screen over. The board is opened at the hub's own address (`HOMIE_CAST_URL`),
 because a Chromecast does not use the home's name server. A Cast device runs
 one app at a time, so the board belongs on a screen that is not one of the
 speakers the music is on.
+
+## Panels and their names
+
+Every Car Thing runs the same firmware, so nothing built into a panel says
+which one it is. The hub tells them apart and keeps a name for each, which
+the panel shows on its own screen.
+
+### Which panel is which
+
+A panel works out an id from its own hardware when it starts
+(`firmware/panel/identity.sh`): 16 characters, a one-way digest of the serial
+number set at the factory. It is the same after a restart, a firmware update
+and a fresh flash, and differs from panel to panel. The serial itself never
+leaves the panel. (A panel whose hardware gives no serial uses its factory
+Bluetooth address the same way, and failing that a random id it keeps, which
+a fresh flash replaces.) The panel's waiting page puts the id in the address
+of the page it opens, `panel.html?panel=<id>`, and that page sends it in
+`hello`:
+
+```json
+{"t": "hello", "kind": "panel", "label": "Panel", "name": null, "zone": null, "panel": "0a1b2c3d4e5f6071"}
+```
+
+The hub takes any id of 8 to 64 characters from `A-Z a-z 0-9 _ -`, and only
+from a screen whose `kind` is `panel`. Anything else is ignored and the screen
+is treated as one that gave none. The id is not a secret and proves nothing:
+it only chooses which name the hub uses.
+
+The first time the hub meets an id it makes up a name, "Panel" and the lowest
+number not in use: `Panel 1`, `Panel 2`. From then on:
+
+- `state.me.label` for that panel is the name the hub keeps, whatever `label`
+  the panel sent. It changes as soon as the panel is renamed.
+- `state.me.panel` is the id, and `null` for every other screen.
+
+A screen that sends no id (a panel on older firmware, or `panel.html` opened
+in a browser) connects and works as before: `state.me.label` is the `label`
+it sent, `state.me.panel` is `null`, and it is not in the list below.
+
+### The list
+
+`state.panels` lists every panel the hub has met, connected now or not, in
+order of name. Every screen gets it.
+
+```json
+"panels": [
+  {"id": "8192a3b4c5d6e7f8", "name": "Bar", "named": true, "connected": true,
+   "zone": "kitchen", "firstSeen": 1766350000000, "lastSeen": 1766390000000},
+  {"id": "0a1b2c3d4e5f6071", "name": "Panel 1", "named": false, "connected": false,
+   "zone": null, "firstSeen": 1766340000000, "lastSeen": 1766380000000}
+]
+```
+
+- `id`: what to pass to the commands below.
+- `name`: what the panel goes by, 1 to 30 characters.
+- `named`: `false` while it still has a name the hub made up. A page can use
+  it to ask for a proper one.
+- `connected`: the panel is talking to the hub now.
+- `zone`: the id of the speaker it is tuned in to, as in `state.zones`, or
+  `null` when it is on none or not connected.
+- `firstSeen`, `lastSeen`: the hub's clock, in milliseconds (see "Clocks").
+  `lastSeen` is when the panel last connected or went away, so for one that
+  is not connected it says how long it has been gone.
+
+To find a screen's own row, look for `state.me.panel` among the ids.
+
+In the pages, `js/hub-client.js` turns `firstSeen` and `lastSeen` into the
+screen's own clock, as it does `positionAt`, and offers the two commands
+below as `hub.renamePanel(id, name, done)` and `hub.forgetPanel(id, done)`.
+The pretend hub in `js/mock-hub.js` has the same list, starting with three
+made-up panels, and the same two commands with the same answers.
+
+### Renaming and forgetting
+
+| Command | Arguments | |
+|---|---|---|
+| `renamePanel` | `panel`, `name` | gives the panel that name; `result` is `{"id", "name", "named"}` as they now are |
+| `forgetPanel` | `panel` | drops the panel and its name; `result` is `{"forgotten": true}` |
+
+Any screen may send either, for any panel in the list: the hub has no idea
+who is asking. Both are answered at once, and the new list follows in the
+next `state`.
+
+`renamePanel` tidies the name before keeping it: spaces at the ends go, runs
+of spaces become one, characters that cannot be shown become spaces, and it
+is cut to 30 characters. Show `result.name`, not what was typed. An empty
+name is not an error: it puts back a name of the hub's own making and sets
+`named` to `false`. It is refused, with a sentence to show, when:
+
+- another panel already has that name, whatever the capitals: "Another panel
+  is already called Bar."
+- the id is not in the list: "That panel is not one this hub knows."
+
+`forgetPanel` is for a panel that has gone for good. It is refused when:
+
+- the panel is connected: "That panel is connected now. It can be forgotten
+  once it is unplugged." Forgetting it would do nothing a person could see,
+  because the hub would meet it again at once under a made-up name.
+- the id is not in the list: "That panel is not one this hub knows."
+
+A forgotten panel that turns up later is met as a new one and gets a new
+made-up name.
+
+### Where the names are kept
+
+In `panels.json` in the folder named by `HOMIE_STATE_DIR`, so they are still
+there after the hub restarts. With that unset the hub says so in its log at
+start-up and keeps names only until it stops; panels then get made-up names
+in whatever order they come back. The hub remembers at most 100 panels. A
+new one beyond that is treated as a screen that gave no id.
 
 ## Panel firmware
 

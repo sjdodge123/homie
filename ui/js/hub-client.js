@@ -7,6 +7,9 @@
  *   kind   'panel' | 'phone' | 'board'
  *   name   the person's name on a phone, null on a shared screen
  *   zone   a speaker to tune in to straight away, or null
+ *   panel  optional: on a Car Thing, the id that says which panel this is.
+ *          The hub then keeps a name for it, which arrives as state.me.label
+ *          (see "Panels and their names" in hub/PROTOCOL.md)
  *   url    optional: the WebSocket address, when it is not this page's host
  *   voice  optional: false when /homie/health said the hub cannot do voice
  *
@@ -27,6 +30,14 @@
  *   hub.showBoard(display, zone, done), hub.stopBoard(display, done)
  *                      the board on a Chromecast screen (PROTOCOL.md): slow,
  *                      answered through done as the mock's are
+ *   hub.renamePanel(id, name, done)   name one of state.panels. done hears
+ *                      { ok: true, name, named } with the name as the hub
+ *                      kept it, or { ok: false, text } with why not. An
+ *                      empty name puts the hub's own made-up name back.
+ *   hub.forgetPanel(id, done)         drop one of state.panels that has gone
+ *                      for good: { ok: true } or { ok: false, text }. The hub
+ *                      refuses while the panel is connected. (The mock has
+ *                      both, with the same answers.)
  *   hub.status()       connection facts, for debugging
  *   hub.close()        stop for good
  *
@@ -58,6 +69,8 @@
   var OFFSET_SLACK_MS = 20;       // ignore offset changes smaller than this
   var START_GRACE_MS = 700;       // our own "starting" outlives an ok reply by this, for the hub's to arrive
   var START_FAILED = "That one wouldn't start. Try again or pick another.";
+  var NO_ANSWER = 'No answer from the hub. Try again in a moment.';
+  var PANEL_ID = /^[A-Za-z0-9_-]{8,64}$/;   // what the hub will take as a panel's id
 
   var PLAYBACK = { playing: 1, paused: 1, stopped: 1 };
   var VOICE_PHASE = { off: 1, listening: 1, thinking: 1, results: 1, error: 1 };
@@ -78,11 +91,13 @@
     var label = opts.label || 'Screen';
     var name = opts.name || null;
     var wantZone = opts.zone || null;   // sent in every hello
+    // Which panel this is. Only a Car Thing knows; other screens send none.
+    var panelId = kind === 'panel' && PANEL_ID.test(text(opts.panel)) ? text(opts.panel) : null;
     var url = opts.url || defaultUrl();
 
     var store = H.createStore(Object.assign(H.emptyState(), {
       connected: false,
-      me: { id: '', name: name, label: label }
+      me: { id: '', name: name, label: label, panel: panelId }
     }));
 
     var ws = null, open = false, closed = false, greeted = false;
@@ -114,7 +129,9 @@
       try { ws.send(JSON.stringify(msg)); return true; } catch (e) { return false; }
     }
     function hello() {
-      return { t: 'hello', kind: kind, label: label, name: name, zone: wantZone };
+      var msg = { t: 'hello', kind: kind, label: label, name: name, zone: wantZone };
+      if (panelId) msg.panel = panelId;
+      return msg;
     }
     /* done, when given, is always called later, with the hub's reply or,
        when there was none, with { ok: false, why }: 'timeout' (no answer in
@@ -320,6 +337,23 @@
         };
       }).filter(Boolean);
     }
+    /* Every panel the hub has met. firstSeen and lastSeen are the hub's
+       clock on the wire and this screen's clock in the store. */
+    function tidyPanels(list) {
+      if (!Array.isArray(list)) return [];
+      return list.map(function (p) {
+        if (!p || p.id == null) return null;
+        return Object.assign({}, p, {
+          id: String(p.id),
+          name: text(p.name) || 'Panel',
+          named: p.named === true,
+          connected: p.connected === true,
+          zone: p.zone != null ? String(p.zone) : null,
+          firstSeen: isFinite(p.firstSeen) && p.firstSeen > 0 ? toLocal(p.firstSeen) : 0,
+          lastSeen: isFinite(p.lastSeen) && p.lastSeen > 0 ? toLocal(p.lastSeen) : 0
+        });
+      }).filter(Boolean);
+    }
     function tidyPicks(list) {
       if (!Array.isArray(list)) return [];
       return list.map(function (p) {
@@ -361,7 +395,11 @@
         : null;
       return Object.assign(H.emptyState(), raw, {
         connected: raw.connected !== false,
-        me: { id: me.id != null ? String(me.id) : hub.id, name: me.name ? text(me.name) : null, label: text(me.label) || label },
+        me: {
+          id: me.id != null ? String(me.id) : hub.id, name: me.name ? text(me.name) : null, label: text(me.label) || label,
+          panel: me.panel != null ? String(me.panel) : null
+        },
+        panels: tidyPanels(raw.panels),
         zone: zone,
         zones: tidyZones(raw.zones),
         displays: tidyDisplays(raw.displays),
@@ -902,6 +940,19 @@
       setName: function (newName) {
         name = newName ? text(newName) : null;
         cmd('setName', { name: name });
+      },
+      renamePanel: function (id, newName, done) {
+        return cmd('renamePanel', { panel: text(id), name: text(newName) }, function (reply) {
+          var kept = reply.ok && reply.result && typeof reply.result === 'object' ? reply.result : {};
+          if (!done) return;
+          done(reply.ok ? { ok: true, name: text(kept.name), named: kept.named === true }
+            : { ok: false, text: text(reply.error) || NO_ANSWER });
+        });
+      },
+      forgetPanel: function (id, done) {
+        return cmd('forgetPanel', { panel: text(id) }, function (reply) {
+          if (done) done(reply.ok ? { ok: true } : { ok: false, text: text(reply.error) || NO_ANSWER });
+        });
       },
       status: function () {
         return {
