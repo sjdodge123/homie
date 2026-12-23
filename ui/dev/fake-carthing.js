@@ -19,9 +19,15 @@
  *   - in burn mode it takes text commands and answers "success" or
  *     "failed"; "upload store" hands a partition out in announced pieces;
  *     memory writes followed by "amlmmc write" land on its pretend storage
+ *   - raw sectors can be read into memory ("amlmmc read 1") and memory read
+ *     out ("upload mem"); the key area refuses both reading and writing
+ *     until "amlmmc key"; "true" and "false" answer as their names say
+ *   - what it has queued for the host survives the host closing and
+ *     re-opening it, so an answer nobody read is still the next thing read
  * and it misbehaves on request (the faults option): unplugged part-way,
- * going silent mid-piece, sending more than asked, a corrupted piece, a
- * wrong announcement, refused or unanswered commands, short reads.
+ * going silent mid-piece (for good, or only for that piece), sending more
+ * than asked, a corrupted piece, a wrong announcement, refused or
+ * unanswered commands, short reads.
  *
  * Its storage is a few megabytes, laid out like the real thing in
  * miniature, so a whole backup and flash run in well under a second.
@@ -33,27 +39,49 @@ const ADDR_BL2 = 0xfffa0000;
 const ADDR_STAGE = 0x13000000;
 const STAGE_BYTES = 4 * 1024 * 1024;
 
-/* The layout the tests give the flasher: real names, small sizes. Some are
- * deliberately not multiples of the piece sizes the protocol uses. */
-const SMALL_PARTS = [
-  { part: 'bootloader', file: 'bootloader.dump', sectors: 64 },
-  { part: 'env', file: 'env.dump', sectors: 128, text: 'env.txt' },
-  { part: 'fip_a', file: 'fip_a.dump', sectors: 16 },
-  { part: 'fip_b', file: 'fip_b.dump', sectors: 16 },
-  { part: 'logo', file: 'logo.dump', sectors: 32 },
-  { part: 'dtbo_a', file: 'dtbo_a.dump', sectors: 16 },
-  { part: 'dtbo_b', file: 'dtbo_b.dump', sectors: 16 },
-  { part: 'vbmeta_a', file: 'vbmeta_a.dump', sectors: 8 },
-  { part: 'vbmeta_b', file: 'vbmeta_b.dump', sectors: 8 },
-  { part: 'boot_a', file: 'boot_a.dump', sectors: 64 },
-  { part: 'boot_b', file: 'boot_b.dump', sectors: 64 },
-  { part: 'misc', file: 'misc.dump', sectors: 32 },
-  { part: 'system_a', file: 'system_a.ext2', sectors: 301 },
-  { part: 'system_b', file: 'system_b.ext2', sectors: 301 },
-  { part: 'data', file: 'data.ext4', sectors: 520, altSectors: 390 },
-  { part: 'settings', file: 'settings.ext4', sectors: 200 }
-];
-const SMALL_STORAGE_SECTORS = 4096;
+/* The layout the tests give the flasher: real names and order, small sizes,
+ * offsets in sectors. Some sizes are deliberately not multiples of the piece
+ * sizes the protocol uses. As on the real thing, everything before dtbo_a is
+ * the "start of storage" (bootloader, the reserved area with the partition
+ * table and keys, env, fip and logo), and the two sizes of "data" are two
+ * sizes of storage. */
+const SMALL_LAYOUT = {
+  rawFile: 'storage-start.bin',
+  rawSectors: 1024,
+  tableAt: 144 * 512,
+  keysAt: (144 + 16) * 512,
+  keysBytes: 16 * 512,
+  envBytes: 65536,
+  storageSectors: 2184 + 390,
+  parts: [
+    { part: 'bootloader', file: 'bootloader.dump', offset: 0, sectors: 64, rawSkew: 1 },
+    { part: 'env', file: 'env.dump', offset: 432, sectors: 256, text: 'env.txt' },
+    { part: 'fip_a', file: 'fip_a.dump', offset: 704, sectors: 16 },
+    { part: 'fip_b', file: 'fip_b.dump', offset: 736, sectors: 16 },
+    { part: 'logo', file: 'logo.dump', offset: 768, sectors: 32 },
+    { part: 'dtbo_a', file: 'dtbo_a.dump', offset: 1024, sectors: 16 },
+    { part: 'dtbo_b', file: 'dtbo_b.dump', offset: 1056, sectors: 16 },
+    { part: 'vbmeta_a', file: 'vbmeta_a.dump', offset: 1088, sectors: 8, magic: 'avb', group: 'vbmeta' },
+    { part: 'vbmeta_b', file: 'vbmeta_b.dump', offset: 1104, sectors: 8, magic: 'avb', group: 'vbmeta' },
+    { part: 'boot_a', file: 'boot_a.dump', offset: 1120, sectors: 64, magic: 'android', group: 'boot' },
+    { part: 'boot_b', file: 'boot_b.dump', offset: 1200, sectors: 64, magic: 'android', group: 'boot' },
+    { part: 'misc', file: 'misc.dump', offset: 1920, sectors: 32 },
+    { part: 'system_a', file: 'system_a.ext2', offset: 1280, sectors: 301, magic: 'ext', group: 'system' },
+    { part: 'system_b', file: 'system_b.ext2', offset: 1600, sectors: 301, magic: 'ext', group: 'system' },
+    { part: 'data', file: 'data.ext4', offset: 2184, sectors: 520, altSectors: 390, anchor: true },
+    { part: 'settings', file: 'settings.ext4', offset: 1968, sectors: 200, magic: 'ext', group: 'settings', identity: true }
+  ]
+};
+const SMALL_PARTS = SMALL_LAYOUT.parts;
+const SMALL_STORAGE_SECTORS = SMALL_LAYOUT.storageSectors;
+/* Where the pretend reserved area and its keys sit (sectors). */
+const RESERVED = { offset: 144, sectors: 256, keyOffset: 16, keySectors: 16 };
+
+const MAGIC = {
+  ext: { at: 0x438, bytes: [0x53, 0xef] },
+  android: { at: 0, bytes: [0x41, 0x4e, 0x44, 0x52, 0x4f, 0x49, 0x44, 0x21] },
+  avb: { at: 0, bytes: [0x41, 0x56, 0x42, 0x30] }
+};
 
 /* The stretches of the bootloader a real first-stage loader asked for, in
  * order (from a log of the Python tool), scaled to the pretend image. */
@@ -107,8 +135,10 @@ function noise(length, seed) {
   return out;
 }
 
-function envImage(vars, size) {
-  const image = new Uint8Array(size);
+/* The saved environment as U-Boot keeps it: 64 KiB, of which the first four
+ * bytes are a CRC-32 of the rest. The partition it sits in is far larger. */
+function envImage(vars) {
+  const image = new Uint8Array(65536);
   let at = 4;
   Object.keys(vars).forEach((key) => {
     const entry = key + '=' + vars[key];
@@ -117,6 +147,30 @@ function envImage(vars, size) {
   });
   new DataView(image.buffer).setUint32(0, crc32(image.subarray(4)), true);
   return image;
+}
+
+/* The partition table as the bootloader keeps it at the start of the
+ * reserved area: "MPT", a version, a count, a sum, then 40-byte entries of
+ * name, size and offset in bytes. The sum is the old, odd one: the first
+ * entry's ten words, added up once per entry. */
+function partitionTable(entries) {
+  const table = new Uint8Array(24 + 32 * 40);
+  const view = new DataView(table.buffer);
+  table.set([0x4d, 0x50, 0x54, 0]);
+  '01.00.00'.split('').forEach((c, i) => { table[4 + i] = c.charCodeAt(0); });
+  view.setUint32(16, entries.length, true);
+  entries.forEach((entry, index) => {
+    const at = 24 + index * 40;
+    for (let i = 0; i < entry.name.length; i++) table[at + i] = entry.name.charCodeAt(i);
+    view.setUint32(at + 16, entry.size % 4294967296, true);
+    view.setUint32(at + 20, Math.floor(entry.size / 4294967296), true);
+    view.setUint32(at + 24, entry.offset % 4294967296, true);
+    view.setUint32(at + 28, Math.floor(entry.offset / 4294967296), true);
+  });
+  let first = 0;
+  for (let i = 0; i < 10; i++) first = (first + view.getUint32(24 + i * 4, true)) >>> 0;
+  view.setUint32(20, Math.imul(first, entries.length) >>> 0, true);
+  return table;
 }
 
 /* ---- navigator.usb ----------------------------------------------------- */
@@ -169,7 +223,9 @@ class FakeBus {
 class FakeCarThing {
   /* options: stage ('rom', 'burn' or 'normal'), parts, storageSectors,
    * bl2 and bootloader (the bytes it insists on), faults, dataAlt (the
-   * smaller "data"), shared (storage carried over a restart). */
+   * smaller "data"), unit (a number: which Car Thing this is; only its
+   * "data", "settings" and keys differ, as on real ones; keyUnit gives it
+   * another unit's keys alone), shared (storage carried over a restart). */
   constructor(options) {
     options = options || {};
     this.options = options;
@@ -196,6 +252,8 @@ class FakeCarThing {
 
     this.commands = [];          // every text command it was sent
     this.writes = 0;             // chunks copied to storage
+    this.writeCommands = 0;      // times it was told to copy one
+    this.written = [];           // the first sector of each chunk copied, in order
     this.memoryWrites = 0;       // blocks received into memory
     this.readings = {};          // how many times each partition was read
     this.inbox = [];             // bytes waiting to be read by the host
@@ -207,11 +265,18 @@ class FakeCarThing {
     this.stageMemory = new Uint8Array(STAGE_BYTES);
     this.amlc = null;
     this.envSaved = 0;
+    this.sectorReads = {};       // how often each raw read was asked for, by first sector
+    this.dead = false;           // the deadAtSector fault: no more answers of any kind
+    this.stallNext = false;      // the stallAtSector fault: the next memory read stops half-way
+    this.keysOpen = false;       // "amlmmc key" lifts a guard on the key area
+    this.held = null;            // an answer being held back (the late fault)
 
     if (options.shared) {
       this.layout = options.shared.layout;
       this.storage = options.shared.storage;
       this.env = options.shared.env;
+      this.reserved = options.shared.reserved;
+      this.keys = options.shared.keys;
     } else {
       this.makeStorage(options);
     }
@@ -219,19 +284,35 @@ class FakeCarThing {
 
   makeStorage(options) {
     const list = options.parts || SMALL_PARTS;
-    const sectors = options.storageSectors || SMALL_STORAGE_SECTORS;
-    this.storage = noise(sectors * SECTOR, 7);
+    const unit = options.unit || 0;
+    const entries = [];
     this.layout = {};
-    let at = 0;
-    list.forEach((entry, index) => {
+    let end = 0;
+    list.forEach((entry) => {
       const count = entry.altSectors && options.dataAlt ? entry.altSectors : entry.sectors;
-      this.layout[entry.part] = { offset: at, size: count * SECTOR };
-      this.storage.set(noise(count * SECTOR, 100 + index), at);
-      at += (entry.sectors + 8) * SECTOR;
+      // Read by name, the bootloader starts one sector in, as on the real thing.
+      this.layout[entry.part] = { offset: (entry.offset + (entry.rawSkew || 0)) * SECTOR, size: count * SECTOR, listed: entry.offset * SECTOR };
+      end = Math.max(end, entry.offset + (entry.rawSkew || 0) + count);
     });
-    if (at > this.storage.length) throw new Error('the pretend layout does not fit the pretend storage');
+    this.storage = noise(end * SECTOR, 7);
+    list.forEach((entry, index) => {
+      const where = this.layout[entry.part];
+      const own = entry.part === 'data' || entry.part === 'settings';
+      const bytes = noise(where.size, 100 + index + (own ? unit * 1000 : 0));
+      const magic = MAGIC[entry.magic];
+      if (magic && !(options.blank && options.blank.indexOf(entry.part) >= 0)) bytes.set(magic.bytes, magic.at);
+      this.storage.set(bytes, where.offset);
+      entries.push({ name: entry.part, offset: where.listed, size: where.size });
+    });
+    this.reserved = { offset: RESERVED.offset * SECTOR, size: RESERVED.sectors * SECTOR };
+    this.keys = { offset: (RESERVED.offset + RESERVED.keyOffset) * SECTOR, size: RESERVED.keySectors * SECTOR };
+    // Each Car Thing has keys of its own.
+    this.storage.set(noise(this.keys.size, 5000 + (options.keyUnit === undefined ? unit : options.keyUnit)), this.keys.offset);
+    entries.push({ name: 'reserved', offset: this.reserved.offset, size: this.reserved.size });
+    entries.sort((a, b) => a.offset - b.offset);
+    if (!options.noTable) this.storage.set(partitionTable(options.tableEntries || entries), this.reserved.offset);
     this.env = { baudrate: '115200', bootcmd: 'run check_temp; run storeboot;', firstboot: '0', panel_type: 'none' };
-    if (this.layout.env) this.storage.set(envImage(this.env, this.layout.env.size), this.layout.env.offset);
+    if (this.layout.env) this.storage.set(envImage(this.env), this.layout.env.offset);
   }
 
   partition(name) {
@@ -251,10 +332,8 @@ class FakeCarThing {
     this.opened = false;
     this.claimed = false;
     this.dropWaiter(domError('AbortError', 'The transfer was cancelled.'));
-    // What was in flight is forgotten, as a re-opened real device would.
-    this.inbox = [];
-    this.upload = null;
-    this.sink = null;
+    // What the device had queued or was in the middle of is still there for
+    // whoever opens it next: closing is the host's business, not the device's.
   }
 
   async selectConfiguration() {}
@@ -267,7 +346,15 @@ class FakeCarThing {
 
   async releaseInterface() { this.claimed = false; }
 
-  async reset() {}
+  async reset() {
+    this.resets = (this.resets || 0) + 1;
+    if (this.faults.resetFails) throw domError('NetworkError', 'Unable to reset the device.');
+    // Its USB side starts afresh: nothing queued, nothing in flight.
+    this.inbox = [];
+    this.upload = null;
+    this.sink = null;
+    if (this.stuck) { this.stuck = false; this.dead = false; }
+  }
 
   async clearHalt() {}
 
@@ -337,6 +424,7 @@ class FakeCarThing {
 
   async controlTransferIn(setup, length) {
     this.check();
+    if (this.dead) return new Promise(() => {});
     if (setup.request === 0x20) {
       const id = new Uint8Array(8);
       id[3] = this.stage === 'rom' ? 0 : 16;
@@ -465,7 +553,7 @@ class FakeCarThing {
     const bus = this.bus;
     const next = new FakeCarThing(Object.assign({}, this.options, {
       stage: 'burn',
-      shared: { layout: this.layout, storage: this.storage, env: this.env }
+      shared: { layout: this.layout, storage: this.storage, env: this.env, reserved: this.reserved, keys: this.keys }
     }));
     this.successor = next;
     setTimeout(() => {
@@ -481,33 +569,98 @@ class FakeCarThing {
     while (end < bytes.length && bytes[end] !== 0) end++;
     const line = ascii(bytes, 0, end);
     this.commands.push(line);
+    if (this.dead) return { status: 'ok', bytesWritten: bytes.length };   // it hears, and says nothing
+    if (this.held) {
+      // An answer that was held back comes out now, ahead of this command's own.
+      const held = this.held;
+      this.held = null;
+      this.push(held);
+    }
     if (this.faults.mute && this.faults.mute.test(line)) return { status: 'ok', bytesWritten: bytes.length };
     const ok = !(this.faults.refuse && this.faults.refuse.test(line)) && this.obey(line);
     if (ok === null) return { status: 'ok', bytesWritten: bytes.length };   // no answer at all
-    const reply = new Uint8Array(512);
-    const word = ok ? 'success' : 'failed:1';
-    for (let i = 0; i < word.length; i++) reply[i] = word.charCodeAt(i);
+    const reply = FakeCarThing.reply(ok);
+    if (this.faults.late && this.faults.late.test(line)) {
+      // Answered, but too late for the host that asked: once only.
+      this.faults.late = null;
+      this.held = reply;
+      return { status: 'ok', bytesWritten: bytes.length };
+    }
     this.push(reply);
     return { status: 'ok', bytesWritten: bytes.length };
   }
 
+  static reply(ok) {
+    const reply = new Uint8Array(512);
+    const word = ok ? 'success' : 'failed:';
+    for (let i = 0; i < word.length; i++) reply[i] = word.charCodeAt(i);
+    return reply;
+  }
+
+  touchesKeys(from, length) {
+    return !this.keysOpen && from < this.keys.offset + this.keys.size && from + length > this.keys.offset;
+  }
+
   obey(line) {
     const words = line.trim().split(/\s+/);
-    if (line === 'amlmmc part 1' || line === 'amlmmc key' || line === 'amlmmc env') return true;
+    if (line === 'true') return true;
+    if (line === 'false') return false;
+    if (line === 'amlmmc part 1' || line === 'amlmmc env') return true;
+    if (line === 'amlmmc key') { this.keysOpen = true; return true; }   // a flag in memory, nothing stored
+    if (words[0] === 'amlmmc' && words[1] === 'read' && words[2] === '1' && words.length === 6) {
+      // Raw sectors into memory.
+      const to = Number(words[3]) - ADDR_STAGE;
+      const from = Number(words[4]) * SECTOR;
+      const length = Number(words[5]) * SECTOR;
+      if (to < 0 || to + length > STAGE_BYTES || from + length > this.storage.length) return false;
+      if (this.touchesKeys(from, length)) return false;
+      const sector = Number(words[4]);
+      if (this.faults.deadAtSector === sector) { this.dead = true; return null; }   // stops answering for good
+      if (this.faults.stuckAtSector === sector) {
+        // Stops answering until its USB port is reset; then it is fine.
+        this.faults.stuckAtSector = undefined;
+        this.dead = true;
+        this.stuck = true;
+        return null;
+      }
+      this.stageMemory.set(this.storage.subarray(from, from + length), to);
+      this.rawReads = (this.rawReads || 0) + 1;
+      this.sectorReads[sector] = (this.sectorReads[sector] || 0) + 1;
+      if (this.faults.stallAtSector === sector) {
+        // The data for this one stops half-way; the device itself is fine.
+        this.faults.stallAtSector = undefined;
+        this.stallNext = true;
+      }
+      if (this.faults.corruptSector && this.faults.corruptSector.sector === sector && this.faults.corruptSector.times > 0) {
+        // A different wrong byte each time it is read.
+        this.faults.corruptSector.times -= 1;
+        this.stageMemory[to + this.faults.corruptSector.times] ^= 0x04;
+      }
+      return true;
+    }
     if (words[0] === 'amlmmc' && words[1] === 'read' && words.length === 6) {
+      // By partition name. Like the real one, it does not care where the
+      // partition ends: it only fails past the end of storage.
       const where = this.layout[words[2]];
-      const inside = !!where && Number(words[4]) + Number(words[5]) <= where.size;
+      const inside = !!where && where.offset + Number(words[4]) + Number(words[5]) <= this.storage.length;
       if (!inside && this.faults.quietProbe) return null;
       return inside;
     }
     if (words[0] === 'amlmmc' && words[1] === 'write' && words[2] === '1' && words.length === 6) {
       if (this.faults.refuseWrites > 0) { this.faults.refuseWrites -= 1; return false; }
+      this.writeCommands += 1;
+      if (this.faults.deadAtWrite === this.writeCommands) { this.dead = true; return null; }   // stops for good, nothing written
+      if (this.faults.lostWrite === this.writeCommands) return null;                           // nothing written, no answer, device fine
       const from = Number(words[3]) - ADDR_STAGE;
       const to = Number(words[4]) * SECTOR;
       const length = Number(words[5]) * SECTOR;
       if (from < 0 || from + length > STAGE_BYTES || to + length > this.storage.length) return false;
+      if (this.touchesKeys(to, length)) return false;
       this.storage.set(this.stageMemory.subarray(from, from + length), to);
       this.writes += 1;
+      this.written.push(Number(words[4]));
+      if (this.faults.spoilWrite === this.writeCommands) this.storage[to + 7] ^= 0x20;   // "success", and a wrong byte on storage
+      if (this.faults.quietWrite === this.writeCommands) return null;                    // written, but the answer never comes
       return true;
     }
     if (words[0] === 'upload' && words[1] === 'store' && words[3] === 'normal' && words.length === 5) {
@@ -515,7 +668,17 @@ class FakeCarThing {
       const size = Number(words[4]);
       if (!where || size > where.size) return false;
       this.readings[words[2]] = (this.readings[words[2]] || 0) + 1;
-      this.upload = { part: words[2], at: where.offset, left: size, start: where.offset, pieces: 0 };
+      this.upload = { part: words[2], from: this.storage, at: where.offset, left: size, start: where.offset, pieces: 0 };
+      return true;
+    }
+    if (words[0] === 'upload' && words[1] === 'mem' && words[3] === 'normal' && words.length === 5) {
+      const at = Number(words[2]) - ADDR_STAGE;
+      const size = Number(words[4]);
+      if (at < 0 || at + size > STAGE_BYTES) return false;
+      this.readings.mem = (this.readings.mem || 0) + 1;
+      // The sameMemory fault: whatever was asked for, the same stale memory comes out.
+      const from = this.faults.sameMemory ? new Uint8Array(STAGE_BYTES) : this.stageMemory;
+      this.upload = { part: 'mem', from, at, left: size, start: at, pieces: 0 };
       return true;
     }
     if (words[0] === 'env' && words[1] === 'import' && words[2] === '-t' && words.length === 5) {
@@ -527,7 +690,7 @@ class FakeCarThing {
       return true;
     }
     if (line === 'saveenv' || line === 'env save') {
-      this.storage.set(envImage(this.env, this.layout.env.size), this.layout.env.offset);
+      this.storage.set(envImage(this.env), this.layout.env.offset);
       this.envSaved += 1;
       return true;
     }
@@ -548,7 +711,7 @@ class FakeCarThing {
     view.setUint32(0, faults.badAnnouncementAt === upload.pieces ? 0x1234 : 0xefe8, true);
     view.setUint32(4, piece, true);
 
-    let bytes = this.storage.slice(upload.at, upload.at + piece);
+    let bytes = upload.from.slice(upload.at, upload.at + piece);
     if (faults.flipOnce && faults.flipOnce.part === upload.part && this.readings[upload.part] === (faults.flipOnce.reading || 1)) {
       const spot = faults.flipOnce.offset - (upload.at - upload.start);
       if (spot >= 0 && spot < piece) bytes[spot] ^= 0x01;
@@ -559,10 +722,18 @@ class FakeCarThing {
 
     const before = this.uploaded;
     this.uploaded += piece;
+    if (this.stallNext && upload.part === 'mem') {
+      this.stallNext = false;
+      this.upload = null;
+      this.inbox.push(bytes.subarray(0, piece >> 1));
+      return { status: 'ok', data: new DataView(header.buffer) };
+    }
     if (faults.silentAtUploadByte !== undefined && before <= faults.silentAtUploadByte && faults.silentAtUploadByte < this.uploaded) {
       // Part of the piece arrives, then nothing more, ever.
       bytes = bytes.subarray(0, faults.silentAtUploadByte - before);
       if (bytes.length) this.inbox.push(bytes);
+      // With "deaf" it also stops hearing commands: only a replug helps.
+      if (faults.deaf) this.dead = true;
     } else if (faults.unplugAtUploadByte !== undefined && before <= faults.unplugAtUploadByte && faults.unplugAtUploadByte < this.uploaded) {
       const some = bytes.subarray(0, faults.unplugAtUploadByte - before);
       if (some.length) this.inbox.push(some);
@@ -581,6 +752,8 @@ class FakeFolder {
     this.files = new Map();   // name -> Uint8Array
     this.fullAfter = null;    // bytes it will take before the disk is "full"
     this.loseTailOf = null;   // a file that reaches the disk one byte short
+    this.killAfter = null;    // bytes after which the page is "closed": nothing more is written or saved
+    this.killed = false;
     this.written = 0;
   }
 
@@ -600,28 +773,40 @@ class FakeFolder {
         Object.defineProperty(blob, 'name', { value: name });
         return blob;
       },
-      async createWritable() {
+      async createWritable(options) {
         // Like the browser: nothing appears under the name until close().
-        const pieces = [];
+        // With keepExistingData the writer starts from what is there.
+        let buffer = options && options.keepExistingData ? folder.files.get(name).slice() : new Uint8Array(0);
+        let cursor = 0;
+        const gone = () => domError('InvalidStateError', 'The page that held this file has gone.');
         return {
           async write(data) {
+            if (folder.killed) throw gone();
+            let position = cursor;
+            if (data && data.type === 'write') { position = data.position; data = data.data; }
             const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
             folder.written += bytes.length;
             if (folder.fullAfter !== null && folder.written > folder.fullAfter) throw domError('QuotaExceededError', 'The quota has been exceeded.');
-            pieces.push(bytes);
+            if (folder.killAfter !== null && folder.written > folder.killAfter) { folder.killed = true; throw gone(); }
+            if (position + bytes.length > buffer.length) {
+              const larger = new Uint8Array(position + bytes.length);
+              larger.set(buffer);
+              buffer = larger;
+            }
+            buffer.set(bytes, position);
+            cursor = position + bytes.length;
           },
           async close() {
-            let whole = new Uint8Array(pieces.reduce((a, b) => a + b.length, 0));
-            let at = 0;
-            pieces.forEach((b) => { whole.set(b, at); at += b.length; });
-            if (folder.loseTailOf === name) whole = whole.subarray(0, whole.length - 1);
-            folder.files.set(name, whole);
+            if (folder.killed) throw gone();
+            folder.files.set(name, folder.loseTailOf === name ? buffer.subarray(0, buffer.length - 1) : buffer);
           },
-          async abort() { pieces.length = 0; }
+          async abort() { buffer = new Uint8Array(0); }
         };
       }
     };
   }
+
+  async isSameEntry(other) { return other === this; }
 
   async removeEntry(name) {
     if (!this.files.delete(name)) throw domError('NotFoundError', 'A requested file or directory could not be found.');
@@ -683,5 +868,5 @@ class FakeHub {
 
 module.exports = {
   FakeBus, FakeCarThing, FakeFolder, FakeHub,
-  SMALL_PARTS, SMALL_STORAGE_SECTORS, noise, envImage, crc32
+  SMALL_LAYOUT, SMALL_PARTS, SMALL_STORAGE_SECTORS, MAGIC, noise, envImage, partitionTable, crc32
 };

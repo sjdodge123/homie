@@ -43,6 +43,25 @@
  *   hub.onNotice(fn)               fn({ text, kind }) when a song this screen
  *                                  asked for was not added ('notAdded'), or
  *                                  would not start on a quiet speaker ('stalled')
+ *   hub.showBoard(displayId, zoneId, done)
+ *                                  put the board on one of state.displays,
+ *                                  following zoneId (or this screen's speaker)
+ *   hub.stopBoard(displayId, done) take it off again
+ *
+ * showBoard and stopBoard are slow (a real screen takes about seven seconds)
+ * and never return anything useful: done(result) is called once, later, with
+ *   { ok: true, name, zone }          the board is up (showBoard)
+ *   { ok: true, stopped }             it is off; stopped is false when it was
+ *                                     not there to begin with (stopBoard)
+ *   { ok: false, text, unanswered }   it did not happen; text says why, in a
+ *                                     sentence to show
+ * The hub never takes a screen over: one that is busy with another app is
+ * refused. house.casting and house.display below set that up.
+ *
+ * A speaker can be busy with music Homie did not start (state.elsewhere, and
+ * elsewhere on its entry in state.zones). house.elsewhere below sets that
+ * up. Starting anything from Homie on such a speaker takes it over, as it
+ * does on the real one.
  *
  * A start can be made slow, to look like a speaker waking up (see
  * house.startup below): state.starting is then set from the press until the
@@ -108,6 +127,13 @@
     { id: 'p4', title: 'Everything', note: 'The whole library, shuffled', tag: '' }
   ];
 
+  /* Invented screens the board can be shown on. */
+  var DISPLAYS = [
+    { id: 'tv', name: 'Front room TV', model: 'Chromecast Ultra', kind: 'screen' },
+    { id: 'kitchen-display', name: 'Kitchen display', model: 'Nest Hub', kind: 'screen' },
+    { id: 'den-tv', name: 'Den TV', model: 'Television', kind: 'unknown' }
+  ];
+
   var LIVE_SONG_SECONDS = 150; // how long a live song stays on in the mock
   var GUESTS = ['Sam', 'Priya', 'Jo', 'Alex', 'Mina', 'Theo'];
   var PHRASES = ['stairwell disco', 'something by the cushion kings', 'slow songs for sunday', 'kettle on'];
@@ -141,6 +167,7 @@
       return {
         playback: 'stopped', track: null, position: 0, positionAt: Date.now(), bpm: null,
         starting: null,
+        elsewhere: null,   // music on this speaker that Homie did not start
         volume: 40, outputVolume: 40, ducked: false, queue: [],
         voice: { phase: 'off', text: '', results: [], owner: null, by: null },
         event: null
@@ -241,7 +268,11 @@
           id: z.def.id, name: z.def.name, kind: z.def.kind,
           playback: z.s.playback,
           title: z.s.track ? z.s.track.title : '',
-          listeners: conns.filter(function (c) { return c.zoneId === z.def.id; }).length
+          listeners: conns.filter(function (c) { return c.zoneId === z.def.id; }).length,
+          elsewhere: z.s.elsewhere ? {
+            app: z.s.elsewhere.app, playback: z.s.elsewhere.playback,
+            title: z.s.elsewhere.track ? z.s.elsewhere.track.title : ''
+          } : null
         };
       });
     }
@@ -258,6 +289,11 @@
         panels: panelList(),
         zone: z ? { id: z.def.id, name: z.def.name, kind: z.def.kind } : null,
         zones: summaries(conn),
+        displays: casting.on ? displays.map(function (d) {
+          var o = { id: d.id, name: d.name, model: d.model, kind: d.kind, showing: d.showing ? { zone: d.showing.zone, url: d.showing.url } : null };
+          if (d.problem) o.problem = d.problem;
+          return o;
+        }) : [],
         adding: conn.adding,
         picks: PICKS.map(function (p) { return { id: p.id, title: p.title, note: p.note }; })
       });
@@ -298,10 +334,118 @@
     }
     function load(z, track, extra) {
       track = dressed(z, track);
+      // Homie starting music takes the speaker over from whatever had it.
       update(z, Object.assign({
         track: track, position: 0, positionAt: Date.now(),
-        bpm: z.tempo || track.bpm || null, playback: 'playing'
+        bpm: z.tempo || track.bpm || null, playback: 'playing', elsewhere: null
       }, extra || {}));
+    }
+
+    /* ---- Music that Homie did not start --------------------------------- */
+    /* house.elsewhere('kitchen', { app: 'Spotify', title: 'A song', artist:
+       'Somebody' }) makes that speaker busy with another app, as when a
+       guest casts to it from their phone. Fields, all optional: app, appId,
+       kind ('app' | 'input' | 'source'), playback ('playing' | 'paused'),
+       title ('' for an app that does not say), artist, album, duration,
+       position, via (a group's id, when the speaker only follows the group),
+       pause and skip (what the app would take). null, or playback 'off',
+       frees the speaker again. Homie's own music there stops being heard,
+       so a playing queue is shown as paused. */
+    function setElsewhere(zoneId, what) {
+      var z = zoneById(zoneId);
+      if (!z) return false;
+      if (!what || what.playback === 'off') { update(z, { elsewhere: null }); return true; }
+      var app = what.app || 'Another app';
+      var patch = {
+        elsewhere: {
+          app: app,
+          appId: what.appId || app.toLowerCase().replace(/\s+/g, '_'),
+          kind: what.kind === 'input' || what.kind === 'source' ? what.kind : 'app',
+          playback: what.playback === 'paused' ? 'paused' : 'playing',
+          track: what.title ? {
+            id: 'elsewhere:' + zoneId + ':' + what.title, title: what.title, artist: what.artist || '',
+            album: what.album || '', source: app, duration: Number(what.duration) || 0
+          } : null,
+          position: Number(what.position) || 0,
+          positionAt: Date.now(),
+          can: { pause: what.pause !== false, skip: what.skip !== false },
+          via: what.via || null
+        }
+      };
+      if (z.s.playback === 'playing') {
+        patch.playback = 'paused';
+        patch.position = H.livePosition(z.s);
+        patch.positionAt = Date.now();
+      }
+      clearTimeout(z.startTimer);
+      patch.starting = null;
+      update(z, patch);
+      return true;
+    }
+
+    /* ---- The board on a screen ------------------------------------------- */
+    /* How showing the board behaves.
+         on       false: this hub does not cast, and state.displays is empty
+         ms       how long a screen takes (a real one took about seven seconds)
+         outcome  'ok' | 'fail' (the screen would not open it) | 'silent'
+                  (never answered: the screen that asked gives up after waitMs)
+       A screen that is busy with another app is always refused; see
+       house.display. */
+    var casting = { on: true, ms: 2500, outcome: 'ok', waitMs: 45000 };
+    var displays = DISPLAYS.map(function (d) { return Object.assign({ showing: null, busyWith: '', problem: '' }, d); });
+    function displayById(id) { return displays.filter(function (d) { return d.id === id; })[0] || null; }
+    /* house.display('tv', { busyWith: 'a film app' }) makes that screen busy
+       with something else ('' frees it); { problem: 'This screen keeps
+       closing the board.' } is what the hub says after giving up on one;
+       { showing: null } is the screen dropping the board by itself. */
+    function setDisplay(id, patch) {
+      var d = displayById(id);
+      if (!d) return null;
+      Object.assign(d, patch || {});
+      if (d.busyWith) d.showing = null;   // whatever is on it now, it is not the board
+      broadcast();
+      return d;
+    }
+    function boardAnswer(done, ms, result) {
+      setTimeout(function () { broadcast(); if (done) done(result()); }, Math.max(0, ms));
+    }
+    function showBoard(conn, displayId, zoneId, done) {
+      var follow = zoneId || conn.zoneId || null;
+      if (casting.outcome === 'silent') {
+        boardAnswer(done, casting.waitMs, function () { return { ok: false, unanswered: true, text: H.BOARD_LINES.unanswered }; });
+        return;
+      }
+      var d = displayById(displayId);
+      var quick = Math.min(600, casting.ms);
+      if (!casting.on) { boardAnswer(done, quick, function () { return { ok: false, text: 'Casting is not set up on this hub.' }; }); return; }
+      if (follow && !zoneById(follow)) { boardAnswer(done, quick, function () { return { ok: false, text: 'That speaker is not available.' }; }); return; }
+      if (!d) { boardAnswer(done, quick, function () { return { ok: false, text: 'That screen is not on the network just now.' }; }); return; }
+      // Never taken over: the hub looks first and refuses a busy screen.
+      if (d.busyWith) { boardAnswer(done, quick, function () { return { ok: false, text: d.name + ' is busy with ' + d.busyWith + '.' }; }); return; }
+      boardAnswer(done, casting.ms, function () {
+        if (casting.outcome === 'fail') return { ok: false, text: d.name + ' would not open the board.' };
+        if (d.busyWith) return { ok: false, text: d.name + ' is busy with ' + d.busyWith + '.' };
+        d.showing = { zone: follow, url: 'board.html' + (follow ? '?zone=' + encodeURIComponent(follow) : '') };
+        d.problem = '';
+        broadcast();
+        return { ok: true, name: d.name, zone: follow };
+      });
+    }
+    function stopBoard(displayId, done) {
+      var d = displayById(displayId);
+      if (casting.outcome === 'silent') {
+        boardAnswer(done, casting.waitMs, function () { return { ok: false, unanswered: true, text: H.BOARD_LINES.unanswered }; });
+        return;
+      }
+      if (!casting.on) { boardAnswer(done, 300, function () { return { ok: false, text: 'Casting is not set up on this hub.' }; }); return; }
+      if (!d) { boardAnswer(done, 300, function () { return { ok: false, text: 'That screen is not on the network just now.' }; }); return; }
+      boardAnswer(done, Math.min(casting.ms, 4000) / 2, function () {
+        if (casting.outcome === 'fail') return { ok: false, text: d.name + ' did not close the board.' };
+        var was = !!d.showing;
+        d.showing = null;
+        broadcast();
+        return { ok: true, stopped: was };
+      });
     }
     /* How a start behaves: at once by default. The demo and the pretend hub
        slow it down to look like a speaker waking up.
@@ -463,7 +607,8 @@
               load(z, first, { queue: topUp(queue, first), event: emit('wake', who()) });
               return;
             }
-            update(z, { playback: 'playing', positionAt: Date.now(), event: emit('play', who()) });
+            // Carrying on with Homie's own song takes the speaker back too.
+            update(z, { playback: 'playing', positionAt: Date.now(), elsewhere: null, event: emit('play', who()) });
           }, !cold);
         },
         pause: function () {
@@ -613,6 +758,8 @@
             z.s = Object.assign({}, z.s, { ducked: false, outputVolume: z.s.volume, voice: VOICE_OFF });
           });
         },
+        showBoard: function (displayId, zoneId, done) { showBoard(conn, displayId, zoneId, done); return true; },
+        stopBoard: function (displayId, done) { stopBoard(displayId, done); return true; },
         /* Answered a moment later, as the real hub's are. */
         renamePanel: function (id, name, done) {
           var result = renamePanel(String(id), name);
@@ -694,6 +841,12 @@
          { outcome: 'refuse' } makes it a no, { outcome: 'silent', waitMs:
          8000 } never answers and gives up after eight. */
       adding: function (patch) { return Object.assign(adding, patch || {}); },
+      /* Music Homie did not start, and the board on a screen: see
+         setElsewhere, casting and setDisplay above. */
+      elsewhere: setElsewhere,
+      casting: function (patch) { Object.assign(casting, patch || {}); broadcast(); return casting; },
+      display: setDisplay,
+      displays: function () { return displays.map(function (d) { return Object.assign({}, d); }); },
       /* Demo and pretend hub only: make one of the pretend panels come or
          go. house.panelHere('pretend-panel-shed', 'kitchen') connects it,
          tuned in to that speaker; house.panelHere(id, null) unplugs it. */

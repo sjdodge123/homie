@@ -56,6 +56,16 @@
  * row arrives and is pointed out. Refused, or no answer in time: the results
  * stay up, the row goes back, and a line above them says what happened.
  *
+ * A speaker that another app is playing on says so in the list of speakers,
+ * and once tuned in a card takes over from now playing, up next and idle:
+ * what is playing, what pressing play will do, and two touch buttons,
+ * "Other speakers" and "Play from Homie instead" (elsewhere.js). The knob
+ * is still the volume, and pressing it plays from Homie, which takes the
+ * speaker over. Skip and search work as usual.
+ *
+ * The board on a television is not offered here: see ui/README.md, "The
+ * board on a screen".
+ *
  * Which panel this is: a Car Thing the hub keeps a name for (state.me.panel
  * is set) shows that name on the speakers screen, "This is Bar", beside the
  * heading. It is the hub's to give and anyone's to change from the hub's
@@ -112,6 +122,9 @@
     var listTimer = null, popTimer = null, addTimer = null;
     var holds = H.createHolds(store);
     var stopPress = H.pressFeedback(root);
+    // A speaker busy with music Homie did not start. The file is optional:
+    // without it the panel is as it was.
+    var take = H.createTakeover ? H.createTakeover(hub, { onChange: function () { render(); } }) : null;
 
     /* ---------------------------------------------------------------- */
     /* Build                                                             */
@@ -280,6 +293,33 @@
     zonesScr.appendChild(zHead); zonesScr.appendChild(zList);
     main.appendChild(zonesScr);
 
+    // --- The speaker is busy with music Homie did not start
+    var other = el('section', 'hp-screen hp-else');
+    var oTop = el('div', 'hp-else-top');
+    var oArt = el('div', 'hp-art');
+    var oInfo = el('div', 'hp-now-info');
+    var oChips = el('div', 'hp-chips');
+    var oChipZone = el('span', 'hp-chip is-teal');
+    var oChipNot = el('span', 'hp-chip is-gold', 'Not Homie\u2019s music');
+    oChips.appendChild(oChipZone); oChips.appendChild(oChipNot);
+    var oTitle = el('div', 'hp-else-title');
+    var oSong = el('div', 'hp-artist');
+    oInfo.appendChild(oChips); oInfo.appendChild(oTitle); oInfo.appendChild(oSong);
+    oTop.appendChild(oArt); oTop.appendChild(oInfo);
+    var oWhy = el('div', 'hp-else-why');
+    var oActs = el('div', 'hp-else-acts');
+    var oZones = el('button', 'hp-else-btn'); oZones.type = 'button';
+    oZones.appendChild(S.icon('speaker', INK, 3));
+    oZones.appendChild(el('span', null, 'Other speakers'));
+    var oTake = el('button', 'hp-else-btn is-take'); oTake.type = 'button';
+    oTake.appendChild(el('span', null, 'Play from Homie instead'));
+    oActs.appendChild(oZones); oActs.appendChild(oTake);
+    var oCost = el('div', 'hp-else-cost');
+    other.appendChild(oTop); other.appendChild(oWhy); other.appendChild(oActs); other.appendChild(oCost);
+    main.appendChild(other);
+    oZones.addEventListener('click', function () { touched(); openZones(); render(); });
+    oTake.addEventListener('click', function () { touched(); playFromHomie(); render(); });
+
     // --- Homie's corner
     var side = el('aside', 'hp-side');
     var bubble = el('div', 'hp-bubble');
@@ -315,7 +355,7 @@
     bottom.appendChild(hint); bottom.appendChild(vol);
     root.appendChild(bottom);
 
-    var screens = { now: now, queue: queue, voice: voice, idle: idle, zones: zonesScr };
+    var screens = { now: now, queue: queue, voice: voice, idle: idle, zones: zonesScr, elsewhere: other };
 
     /* ---------------------------------------------------------------- */
     /* Which screen                                                      */
@@ -325,6 +365,8 @@
       // Somebody else's search lowers the music here too, but only the
       // screen that started it shows the search.
       if (s.voice.phase !== 'off' && s.voice.owner === hub.id) return 'voice';
+      // Another app has the speaker: say so, until something of Homie's starts.
+      if (take && take.blocked()) return 'elsewhere';
       if (s.playback === 'stopped') return 'idle';
       return ui.screen;
     }
@@ -451,6 +493,8 @@
         }
       } else if (a.type === 'press') {
         if (scr === 'zones') chooseZone(ui.zoneCursor);
+        // Play, on a speaker another app is using: Homie takes it over.
+        else if (scr === 'elsewhere') { H.flash(oTake); playFromHomie(); }
         else if (scr === 'voice') {
           if (s.voice.phase === 'results') chooseResult(ui.resultCursor);
           else if (s.voice.phase === 'listening') hub.voiceStop();
@@ -465,6 +509,7 @@
         if (scr === 'voice') hub.voiceCancel();
         else if (scr === 'zones') { if (s.zone) ui.screen = 'now'; }
         else if (mode === 'list') ui.listFor = null;       // the knob is the volume again
+        else if (take && take.armed()) take.disarm();       // back to the card about the other music
         else if (scr === 'queue') ui.screen = 'now';
         else openZones();
       } else if (a.type === 'menu') {
@@ -526,6 +571,16 @@
        else, but it is not met with silence either. */
     function waitALittle() { homie.say('Hang on. The speaker is waking up.', 2500, true); }
 
+    /* With nothing of Homie's to carry on with, the card steps aside so
+       that something can be chosen. */
+    function playFromHomie() {
+      var s = store.get();
+      if (s.starting) { waitALittle(); return; }
+      if (s.playback === 'stopped' && !s.queue.length) { if (take) take.arm(); return; }
+      ui.chosen = { kind: 'play' };
+      hub.play();
+      if (!store.get().starting) ui.chosen = null;
+    }
     function pressPlay() {
       var s = store.get();
       if (s.starting) { waitALittle(); return; }
@@ -957,7 +1012,9 @@
     }
 
     function renderZones(s) {
-      var key = s.zones.map(function (z) { return z.id + z.playback + z.title + z.listeners; }).join('|') + '|' + (s.zone ? s.zone.id : '');
+      var key = s.zones.map(function (z) {
+        return z.id + z.playback + z.title + z.listeners + (z.elsewhere ? z.elsewhere.app + z.elsewhere.playback + z.elsewhere.title : '');
+      }).join('|') + '|' + (s.zone ? s.zone.id : '');
       if (changed('zones.rows', key + '|' + s.connected)) {
         clear(zList);
         if (!s.zones.length) {
@@ -967,19 +1024,21 @@
         }
         s.zones.forEach(function (z, i) {
           var here = s.zone && s.zone.id === z.id;
-          var b = el('button', 'hp-row hp-zone' + (here ? ' is-here' : ''));
+          var busyWith = z.elsewhere && H.elsewhere ? H.elsewhere.zoneLine(z) : '';
+          var b = el('button', 'hp-row hp-zone' + (here ? ' is-here' : '') + (busyWith ? ' is-busy' : ''));
           b.type = 'button';
           var ic = el('span', 'hp-zone-icon');
-          ic.appendChild(S.icon('speaker', here ? TEAL : INK, 4));
+          ic.appendChild(S.icon('speaker', busyWith ? GOLD : (here ? TEAL : INK), 4));
           b.appendChild(ic);
           var text = el('div', 'hp-row-text');
           text.appendChild(el('b', null, z.name));
           var doing = z.playback === 'playing' ? (z.title ? 'Playing ' + z.title : 'Playing')
             : (z.playback === 'paused' ? (z.title ? 'Paused on ' + z.title : 'Paused') : 'Quiet');
-          text.appendChild(el('span', null, dots([z.kind, doing])));
+          // Another app has it: that is what is heard there, not Homie's queue.
+          text.appendChild(el('span', null, busyWith || dots([z.kind, doing])));
           b.appendChild(text);
-          b.appendChild(el('span', 'hp-row-meta', here ? 'You are here' : (z.listeners ? z.listeners + ' tuned in' : '')));
-          b.appendChild(el('span', 'hp-row-act', here ? 'Go back' : 'Tune in'));
+          b.appendChild(el('span', 'hp-row-meta', here ? 'You are here' : (busyWith ? 'In use' : (z.listeners ? z.listeners + ' tuned in' : ''))));
+          b.appendChild(el('span', 'hp-row-act', here ? 'Go back' : (busyWith ? 'Look' : 'Tune in')));
           b.addEventListener('click', function (e) {
             touched();
             if (ui.zoneCursor === i && e.target.classList.contains('hp-row-act')) chooseZone(i);
@@ -1008,6 +1067,27 @@
         setText(zMeta, n > 4 ? (ui.zoneCursor + 1) + ' of ' + n : (mine ? '' : (n === 1 ? '1 speaker' : n + ' speakers')));
         zMeta.style.display = zMeta.textContent ? '' : 'none';
       }
+    }
+
+    /* Another app's music on this speaker: shown, never controlled. */
+    function renderElsewhere(s) {
+      var e = s.elsewhere;
+      if (!e) return;
+      var t = e.track;
+      if (changed('else.art', t ? [t.id, t.image || '', t.title].join('|') : 'none')) {
+        clear(oArt);
+        if (t) oArt.appendChild(H.cover(t));
+        else oArt.appendChild(S.icon('speaker', GOLD, 8));
+        oArt.classList.toggle('is-blank', !t);
+        H.tint(oArt, t);
+      }
+      setText(oChipZone, s.zone ? s.zone.name : '');
+      setText(oTitle, e.app + (e.playback === 'paused' ? ' is paused here' : ' is playing here'));
+      setText(oSong, t ? dots([t.title, t.artist]) : e.app + ' does not say what it is playing.');
+      setText(oWhy, H.elsewhere.why(s));
+      setText(oCost, H.elsewhere.cost(s));
+      // Pressed, and the speaker is still waking.
+      setText(oTake.firstChild, s.starting ? 'Starting\u2026' : 'Play from Homie instead');
     }
 
     function renderIdle(s) {
@@ -1093,7 +1173,10 @@
       resultsNone: 'Hold search to try again \u00b7 back to leave',
       error: 'Hold search to try again \u00b7 back to leave',
       unavailable: 'Back to leave',
-      starting: 'The speaker is waking up \u00b7 turn for volume'
+      starting: 'The speaker is waking up \u00b7 turn for volume',
+      elsewhere: 'Turn for volume \u00b7 press to play from Homie',
+      zonesBusy: ['Knob is choosing', 'in use \u00b7 a press only looks'],
+      armed: ['Play stops the other music', 'back to leave it']
     };
     function hintKeyFor(s, scr) {
       if (scr === 'voice') {
@@ -1102,8 +1185,14 @@
         if (v.phase === 'results') return s.adding ? 'adding' : (v.results.length ? 'results' : 'resultsNone');
         return v.phase;
       }
-      if (scr === 'zones') return s.zone ? 'zones' : 'zonesFirst';
+      if (scr === 'zones') {
+        var at = s.zones[ui.zoneCursor];
+        if (at && at.elsewhere && !(s.zone && s.zone.id === at.id)) return 'zonesBusy';
+        return s.zone ? 'zones' : 'zonesFirst';
+      }
+      if (scr === 'elsewhere') return 'elsewhere';
       if (s.starting && ui.listFor !== scr) return 'starting';
+      if (take && take.armed() && !ui.listFor) return 'armed';
       if (scr === 'queue') return ui.listFor === 'queue' ? 'queueList' : 'queue';
       if (scr === 'idle') return ui.listFor === 'idle' ? 'idleList' : (s.picks.length ? 'idle' : 'idleEmpty');
       return s.playback === 'paused' ? 'nowPaused' : 'now';
@@ -1143,6 +1232,7 @@
       else if (scr === 'queue') renderQueue(s);
       else if (scr === 'voice') renderVoice(s);
       else if (scr === 'zones') renderZones(s);
+      else if (scr === 'elsewhere') renderElsewhere(s);
       else renderIdle(s);
 
       renderVolume(s);
@@ -1235,6 +1325,7 @@
       saver: saver,   // { active(), show(), wake(), poke(), setIdleMs(ms) } or null
       destroy: function () {
         unsubscribe();
+        if (take) take.destroy();
         if (saver) saver.destroy();
         holds.destroy();
         stopPress();

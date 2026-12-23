@@ -1480,6 +1480,62 @@
 .hw.is-hot .hw-btn.is-main { background: #f0b860; border-color: #f0b860; color: #1b1630; }
 .hw.is-hot .hw-btn.is-main.is-pressed { background: #c9963f; border-color: #c9963f; }
 
+/* ---- Finding the Car Thing: one step, three things that happen ------------
+   One button does the work; these rows only say where it has got to. */
+.hw-join { margin: 0 0 14px; padding: 0; list-style: none; }
+.hw-join li { display: flex; align-items: flex-start; gap: 14px; margin: 0 0 6px; padding: 8px 12px; border: 2px solid transparent; background: var(--bg-2); color: var(--ink-2); }
+.hw-join li i { flex: 0 0 26px; height: 26px; border: 2px solid var(--line); font-family: var(--mono); font-size: 14px; font-style: normal; font-weight: 700; line-height: 22px; text-align: center; }
+.hw-join li b { color: var(--ink); }
+.hw-join li.is-on { border-color: var(--gold); color: var(--ink); }
+.hw-join li.is-on i { border-color: var(--gold); color: var(--gold); }
+.hw-join li.is-done i { border-color: var(--teal-dim); background: var(--teal-dim); color: #10231f; font-size: 0; }
+.hw-join li.is-done i::after { content: "\2713"; font-size: 14px; }
+.hw-join-status { min-height: 22px; }
+/* Waiting on the browser's list, or on the Car Thing: still the same button. */
+.hw .hw-btn.is-waiting:disabled { opacity: 1; background: #2b2412; border-color: var(--gold); color: var(--gold); cursor: default; }
+.hw-two { margin: 0 0 14px; padding: 0 0 0 22px; }
+.hw-two li { margin: 0 0 8px; }
+
+/* ---- How a copy is going: fast, then careful -------------------------------
+   A slower stretch, or a hiccup the engine is dealing with, is said here in
+   the page's ordinary colours. Neither is a failure. */
+.hw-copy { margin: 0 0 16px; padding: 10px 14px; border: 2px solid #6b5627; background: #241c0a; }
+.hw-copy-ways { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; font-size: 13px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; -webkit-user-select: none; user-select: none; }
+.hw-copy-ways span { padding: 1px 8px; border: 2px solid #6b5627; color: #a8956a; }
+.hw-copy-ways span.is-on { border-color: #f0b860; background: #f0b860; color: #1b1630; }
+.hw-copy-ways span.is-done { border-color: #6b5627; color: #d9c58a; }
+.hw-copy-ways i { color: #a8956a; font-style: normal; }
+.hw-copy-line { font-size: 16px; font-weight: 600; line-height: 1.4; }
+.hw-copy-notes { margin-top: 4px; color: #d9c58a; font-size: 14px; }
+.hw-copy-notes:empty { display: none; }
+.hw-copy.is-stalled { border-color: #f0b860; }
+
+/* ---- Homie needs you --------------------------------------------------------
+   The copy has stopped and only hands will start it again. The frame of the
+   do-not-unplug look in another colour, because the thing to do is the
+   opposite: nothing is running, and the cable has to come out. */
+.hw.is-call { background: #1d1210; }
+.hw.is-call .hw-top { background: var(--coral); border-bottom-color: var(--coral); }
+.hw.is-call .hw-band { padding: 0 190px; color: #2a0f0a; }
+.hw.is-call .hw-working { display: none; }
+.hw.is-call .hw-close { background: var(--coral); border-color: #2a0f0a; color: #2a0f0a; }
+.hw.is-call .hw-close .hd-key { border-color: #2a0f0a; color: #2a0f0a; }
+.hw.is-call .hw-side { background: #261713; border-right-color: #4a2a23; }
+/* A long card: it starts at the top and scrolls, and the heading is not the
+   whole message. */
+.hw.is-call .hw-main { justify-content: flex-start; }
+.hw.is-call .hw-card { max-width: 760px; }
+.hw.is-call .hw-count { color: var(--coral); }
+.hw.is-call .hw-card h1 { color: var(--coral); font-size: clamp(32px, 3.4vw, 48px); margin-bottom: 14px; }
+.hw.is-call .hw-note { border-color: #6b3a30; background: #261713; color: var(--ink); }
+.hw.is-call .hw-note.is-warn { border-color: var(--gold); color: var(--gold); }
+.hw.is-call .hw-note.is-bad { border-color: var(--coral); }
+.hw.is-call .hw-card p.hw-quiet { color: var(--ink-2); }
+.hw.is-call .hw-actions { background: #1d1210; }
+.hw.is-call .hw-btn { background: #2d1814; border-color: #6b3a30; }
+.hw.is-call .hw-btn.is-main { background: var(--teal); border-color: var(--teal); color: #10231f; }
+.hw.is-call .hw-btn.is-main.is-pressed { background: var(--teal-dim); border-color: var(--teal-dim); }
+
 /* The pretend engine's switches. */
 .hw-rehearse { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 16px; background: #2b2412; border-top: 2px solid var(--gold); color: #d9c58a; font-size: 13px; -webkit-user-select: none; user-select: none; }
 .hw-rehearse b { color: var(--gold); letter-spacing: 0.06em; text-transform: uppercase; }
@@ -1504,3 +1560,159 @@
   .hw-thing-top i.is-held { animation: none; }
   .hw-working i { animation: none; left: 0; width: 100%; }
 }
+
+/* ======================================================================
+   A speaker busy with music Homie did not start (elsewhere.js), and the
+   board on a television (screens.js). Gold marks what is not Homie's: the
+   same gold as a paused chip, never the teal of something to press.
+   ====================================================================== */
+
+/* ---- Panel ---------------------------------------------------------------- */
+.hp-zone.is-busy .hp-row-text span { color: var(--gold); }
+.hp-zone.is-busy .hp-row-meta { color: var(--gold); }
+.hp-else-top { display: flex; gap: 16px; height: 132px; }
+.hp-else .hp-art { flex: 0 0 132px; width: 132px; height: 132px; border-color: var(--gold); }
+.hp-else .hp-art .homie-art { width: 128px; height: 128px; }
+.hp-else .hp-art.is-blank { display: flex; align-items: center; justify-content: center; }
+.hp-else-title { margin-top: 8px; font-size: 26px; line-height: 1.12; font-weight: 700; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.hp-else .hp-artist { margin-top: 4px; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hp-else-why { margin-top: 12px; height: 44px; font-size: 17px; line-height: 22px; color: var(--ink); overflow: hidden; }
+.hp-else-acts { display: flex; gap: 10px; margin-top: 10px; }
+.hp-else-btn {
+  flex: 1 1 0;
+  height: 60px;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 0 10px !important;
+  background: var(--bg-3) !important;
+  border: 2px solid var(--line) !important;
+  font-size: 17px;
+  font-weight: 700;
+  text-align: center !important;
+}
+.hp-else-btn.is-take { border-color: var(--gold) !important; color: var(--gold) !important; }
+.hp-else-btn.is-pressed { background: var(--line) !important; border-color: var(--teal) !important; }
+.hp-else-cost { margin-top: 8px; height: 36px; font-size: 14px; line-height: 18px; color: var(--ink-2); overflow: hidden; }
+
+/* ---- Phone ---------------------------------------------------------------- */
+.hf-screens-btn { flex: 0 0 auto; display: flex !important; align-items: center; gap: 6px; height: 40px; padding: 0 10px !important; border: 2px solid var(--line) !important; color: var(--ink-2) !important; font-size: 14px; font-weight: 700; }
+.hf-screens-btn i { font-style: normal; font-family: var(--mono); }
+.hf-screens-btn i:empty { display: none; }
+.hf-screens-btn.is-on { border-color: var(--teal-dim) !important; color: var(--teal) !important; }
+.hf-screens-btn.is-pressed { background: var(--bg-3) !important; }
+.hf-zone { flex: 0 1 auto; }
+.hf-zone-row.is-busy .hf-row-text span { color: var(--gold); white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+
+.hf-else { display: none; flex: 0 0 auto; padding: 12px 12px 4px; }
+.hf.is-elsewhere .hf-else { display: block; }
+.hf.is-elsewhere .hf-now, .hf.is-elsewhere .hf-transport { display: none; }
+.hf-else-top { display: flex; gap: 12px; align-items: center; }
+.hf-else .hf-art { border-color: var(--gold); display: flex; align-items: center; justify-content: center; }
+.hf-else .hf-info b { white-space: normal; font-size: 18px; line-height: 1.15; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.hf-else p { margin: 10px 0 0; font-size: 15px; line-height: 1.3; }
+.hf-else .hf-else-take { width: 100%; flex: none; margin-top: 10px !important; border-color: var(--gold) !important; color: var(--gold) !important; text-align: center !important; }
+.hf-else .hf-else-cost { margin-top: 6px; color: var(--ink-2); font-size: 13px; }
+
+.hf-screens { z-index: 2; }
+.hf-screens .hf-list { flex: 1 1 auto; }
+.hf-screen-row { min-height: 68px; align-items: center; }
+.hf-screen-row .hf-row-text span { white-space: normal; }
+.hf-screen-row.is-on { border-color: var(--teal-dim) !important; }
+.hf-screen-row.is-on .hf-row-text span { color: var(--teal); }
+.hf-screen-row.is-busy .hf-row-text span { color: var(--gold); }
+.hf-screen-row.is-bad { border-color: var(--coral) !important; }
+.hf-screen-row.is-bad .hf-row-text span { color: var(--coral); }
+.hf-screen-row .hf-pill { text-align: center !important; }
+.hf-screen-row span.hf-pill.is-waiting { display: inline-flex; align-items: center; gap: 6px; background: #2b2412; border-color: var(--gold) !important; color: var(--gold) !important; }
+.hf-screen-acts { flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
+.hf-screens-foot { margin: 8px 6px 0 !important; font-size: 13px !important; }
+
+/* ---- Desktop -------------------------------------------------------------- */
+.hd-zone.is-busy .hd-row-text span { color: var(--gold); white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.hd-zones-note { margin: 8px 4px 4px; padding: 8px 10px; border: 2px solid var(--line); color: var(--ink-2); font-size: 13px; line-height: 1.35; }
+
+.hd-else .hd-art { border-color: var(--gold); }
+.hd-else .hd-art.is-blank { display: flex; align-items: center; justify-content: center; }
+.hd-else .hd-title { font-size: clamp(26px, 2.3vw, 42px); }
+.hd-else-why { margin: 16px 0 0; font-size: 18px; line-height: 1.4; }
+.hd-else-acts { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 18px; }
+.hd-else-acts .hd-pill { min-height: 44px; padding: 0 16px !important; background: none !important; border-color: var(--gold) !important; color: var(--gold) !important; font-size: 15px; }
+.hd-else-acts .hd-pill:hover, .hd-else-acts .hd-pill.is-pressed, .hd-else-acts .hd-pill.is-waiting { background: #2b2412 !important; }
+.hd-else-acts span { color: var(--ink-2); font-size: 14px; line-height: 1.35; }
+.hd-else-or { margin: 14px 0 0; color: var(--ink-2); font-size: 14px; line-height: 1.35; }
+
+.hd-over { position: absolute; left: 28px; right: 28px; top: 12px; z-index: 2; display: flex; align-items: center; gap: 14px; max-width: 960px; margin: 0 auto; padding: 8px 8px 8px 14px; border: 2px solid var(--gold); background: #2b2412; color: var(--gold); font-size: 14px; line-height: 1.3; }
+.hd-over span { flex: 1 1 auto; min-width: 0; }
+.hd-over .hd-pill { border-color: var(--gold) !important; color: var(--gold) !important; }
+.hd-over.is-armed .hd-pill { border-color: var(--line) !important; color: var(--ink) !important; }
+/* The strip sits over the top of the view, so the view starts lower. */
+.hd-main.has-over .hd-view { padding-top: 76px; }
+
+.hd-queue-note { margin: 0 12px 8px; padding: 8px 10px; border: 2px solid var(--line); color: var(--gold); font-size: 13px; line-height: 1.35; }
+.hd-bar.is-elsewhere .hd-mini-art { border-color: var(--gold); }
+.hd-bar.is-elsewhere .hd-track { opacity: 0.4; }
+
+.hd .hd-topbtn {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border: 2px solid var(--line);
+  color: var(--ink-2);
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.hd .hd-topbtn i { font-style: normal; font-family: var(--mono); padding: 0 6px; background: var(--teal); color: #10231f; }
+.hd .hd-topbtn i:empty { display: none; }
+.hd .hd-topbtn:hover { border-color: var(--teal-dim); }
+.hd .hd-topbtn.is-on { border-color: var(--teal-dim); color: var(--teal); }
+.hd .hd-topbtn.is-pressed { background: var(--bg-3); }
+/* The speaker name gives up its push to the right when the button is there. */
+.hd-legend ~ .hd-topbtn:not([hidden]) { margin-left: auto; }
+.hd-topbtn:not([hidden]) + .hd-tuned { margin-left: 0; }
+@media (min-width: 1400px) { .hd-legend ~ .hd-topbtn:not([hidden]) { margin-left: 0; } }
+
+.hd-pop {
+  position: absolute;
+  right: 16px; top: 60px;
+  z-index: 5;
+  width: 440px;
+  max-width: calc(100% - 32px);
+  max-height: calc(100% - 170px);
+  display: flex;
+  flex-direction: column;
+  padding: 14px 8px 12px;
+  background: var(--bg-2);
+  border: 2px solid var(--teal-dim);
+}
+.hd-pop .hd-head { padding: 0 8px; }
+.hd-pop .hd-head .hd-pill { margin-left: auto; }
+.hd-pop-note, .hd-pop-foot { margin: 8px 8px 10px; color: var(--ink-2); font-size: 14px; line-height: 1.4; }
+.hd-pop-foot { margin: 10px 8px 0; font-size: 13px; }
+.hd-screens { flex: 1 1 auto; min-height: 0; padding: 0; }
+.hd-screen { display: flex; align-items: center; gap: 10px; min-height: 60px; margin-bottom: 2px; padding: 8px 8px 8px 12px; border: 2px solid transparent; background: var(--bg); }
+.hd-screen .hd-row-text span { white-space: normal; }
+.hd-screen.is-on { border-color: var(--teal-dim); }
+.hd-screen.is-on .hd-row-text span { color: var(--teal); }
+.hd-screen.is-busy .hd-row-text span { color: var(--gold); }
+.hd-screen.is-bad { border-color: var(--coral); }
+.hd-screen.is-bad .hd-row-text span { color: var(--coral); }
+/* The busy card has more words than now playing: it may scroll in a short
+   window, and about 1024 wide it keeps a small picture beside them. */
+.hd-else { justify-content: flex-start; overflow-y: auto; scrollbar-width: thin; }
+.hd-else .hd-now-row { margin-top: auto; margin-bottom: auto; }
+@media (max-width: 1239px) {
+  .hd-else .hd-now-row { flex-direction: row; align-items: flex-start; gap: 16px; }
+  .hd-else .hd-art { width: 112px; height: 112px; }
+  .hd-else .hd-info { flex: 1 1 auto; width: auto; }
+  .hd-else .hd-title { margin-top: 8px; -webkit-line-clamp: 3; }
+  .hd-else-why { margin-top: 12px; font-size: 16px; }
+  .hd-else-acts { margin-top: 14px; }
+}
+/* The screens sheet leaves Homie in view: he is the one doing the work. */
+.hf-sheet.hf-screens { top: 176px; border-top: 2px solid var(--line); }

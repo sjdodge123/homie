@@ -77,7 +77,8 @@
       focused: false,   // the search box has the keyboard
       heard: '',        // what a voice search put in the search box
       chosen: null,     // what this screen pressed to start music: { kind: 'pick' | 'queue' | 'play', id }
-      tuning: null      // the speaker just asked for, until the hub says yes or no
+      tuning: null,     // the speaker just asked for, until the hub says yes or no
+      screens: false    // the list of screens the board can go on is open
     };
     var keys = {};      // last drawn value per region
     var searchTimer = null, tuneTimer = null, hotTimer = null;
@@ -85,6 +86,10 @@
     var stopPress = H.pressFeedback(root);
     // Before this screen's own subscription, so render() sees what it found.
     var adds = H.createAddFlow(hub, { companion: homie, waiting: waiting, onChange: function () { render(); } });
+    // A speaker busy with music Homie did not start (elsewhere.js), and the
+    // board on a television (screens.js).
+    var take = H.createTakeover(hub, { companion: homie, onChange: function () { render(); } });
+    var screens = H.createScreens(hub, { companion: homie, onChange: function () { render(); } });
 
     root.classList.add('hd');
     clear(root);
@@ -137,7 +142,30 @@
     tuned.appendChild(S.icon('speaker', TEAL, 2));
     var tunedName = el('span');
     tuned.appendChild(tunedName);
-    [brand, field, mic, legend, tuned].forEach(function (n) { top.appendChild(n); });
+    // The way in to putting the board on a television. Hidden on a hub
+    // that has no screens to offer.
+    var scrBtn = button('hd-topbtn', 'Put the board on a television or smart display');
+    var scrWord = el('span', null, 'Screens');
+    var scrCount = el('i');
+    scrBtn.appendChild(scrWord); scrBtn.appendChild(scrCount);
+    scrBtn.setAttribute('aria-haspopup', 'dialog');
+    [brand, field, mic, legend, scrBtn, tuned].forEach(function (n) { top.appendChild(n); });
+
+    /* ---- The board on a screen: a list that drops from the top bar -------- */
+    var pop = el('div', 'hd-pop');
+    pop.hidden = true;
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', 'The board on a screen');
+    var popHead = el('div', 'hd-head');
+    popHead.appendChild(el('h2', null, 'The board on a screen'));
+    var popClose = button('hd-pill');
+    popClose.appendChild(document.createTextNode('Close '));
+    popClose.appendChild(key('Esc'));
+    popHead.appendChild(popClose);
+    var popNote = el('p', 'hd-pop-note');
+    var popList = el('div', 'hd-list hd-screens');
+    var popFoot = el('p', 'hd-pop-foot', 'Putting the board up takes about seven seconds. A screen that is busy with something else is left alone: Homie never takes a screen over. A display that is also the speaker playing the music cannot show the board at the same time.');
+    [popHead, popNote, popList, popFoot].forEach(function (n) { pop.appendChild(n); });
 
     /* ---- Left: the speakers, and Homie --------------------------------- */
     var side = el('aside', 'hd-side');
@@ -219,8 +247,42 @@
     var results = el('div', 'hd-list hd-results');
     search.appendChild(sHead); search.appendChild(results);
 
-    [untuned, now, idle, search].forEach(function (n) { main.appendChild(n); });
-    var views = { untuned: untuned, now: now, idle: idle, search: search };
+    // The speaker is busy with music Homie did not start
+    var other = el('section', 'hd-view hd-now hd-else');
+    var oRow = el('div', 'hd-now-row');
+    var oArt = el('div', 'hd-art');
+    var oInfo = el('div', 'hd-info');
+    var oChips = el('div', 'hd-chips');
+    var oChipZone = el('span', 'hd-chip is-teal');
+    var oChipNot = el('span', 'hd-chip is-gold', 'Not Homie\u2019s music');
+    var oChipState = el('span', 'hd-chip', 'Paused');
+    [oChipZone, oChipNot, oChipState].forEach(function (c) { oChips.appendChild(c); });
+    var oTitle = el('div', 'hd-title');
+    var oSong = el('div', 'hd-artist');
+    var oWhy = el('p', 'hd-else-why');
+    var oActs = el('div', 'hd-else-acts');
+    var oTake = button('hd-pill is-solid');
+    oTake.textContent = 'Play from Homie instead';
+    var oCost = el('span');
+    oActs.appendChild(oTake); oActs.appendChild(oCost);
+    var oOr = el('p', 'hd-else-or', 'Or pick another speaker from the list on the left. The volume below still works on this one.');
+    [oChips, oTitle, oSong, oWhy, oActs, oOr].forEach(function (n) { oInfo.appendChild(n); });
+    oRow.appendChild(oArt); oRow.appendChild(oInfo);
+    other.appendChild(oRow);
+    oTake.addEventListener('click', function () { playFromHomie(); });
+
+    // The card has been put aside to choose something, and nothing has been
+    // started yet. Also shown over a search made while the speaker is busy.
+    var over = el('div', 'hd-over');
+    over.hidden = true;
+    var overText = el('span');
+    var overBtn = button('hd-pill');
+    over.appendChild(overText); over.appendChild(overBtn);
+    overBtn.addEventListener('click', function () { take.disarm(); });
+
+    [untuned, now, idle, search, other].forEach(function (n) { main.appendChild(n); });
+    main.appendChild(over);
+    var views = { untuned: untuned, now: now, idle: idle, search: search, elsewhere: other };
 
     /* ---- Right: up next --------------------------------------------------- */
     var queue = el('aside', 'hd-queue');
@@ -229,7 +291,10 @@
     var qMeta = el('span');
     qHead.appendChild(qMeta);
     var qList = el('div', 'hd-list');
-    queue.appendChild(qHead); queue.appendChild(qList);
+    // Shown while another app has the speaker: this list is not what is heard.
+    var qNote = el('div', 'hd-queue-note');
+    qNote.hidden = true;
+    queue.appendChild(qHead); queue.appendChild(qNote); queue.appendChild(qList);
 
     /* ---- Bottom: the controls --------------------------------------------- */
     var bar = el('footer', 'hd-bar');
@@ -274,7 +339,7 @@
     vol.appendChild(range); vol.appendChild(volNum); vol.appendChild(volNote);
 
     [mini, transport, track, vol].forEach(function (n) { bar.appendChild(n); });
-    [top, side, main, queue, bar].forEach(function (n) { root.appendChild(n); });
+    [top, side, main, queue, bar, pop].forEach(function (n) { root.appendChild(n); });
 
     /* ---- Homie ------------------------------------------------------------- */
     var player = homie.attach(canvas, { scale: 4 });
@@ -303,6 +368,8 @@
     function viewFor(s) {
       if (!s.zone) return 'untuned';
       if (inSearch(s)) return 'search';
+      // Another app has the speaker: say so, until something of Homie's starts.
+      if (take.blocked()) return 'elsewhere';
       if (s.playback === 'stopped') return 'idle';
       return 'now';
     }
@@ -327,9 +394,18 @@
       if (!store.get().starting) ui.chosen = null;
       render();
     }
+    /* Play on a speaker another app is using: Homie takes it over. With
+       nothing of Homie's to carry on with, the card steps aside so that
+       something can be chosen. */
+    function playFromHomie() {
+      var s = store.get();
+      if (s.playback !== 'stopped' || s.queue.length) { start({ kind: 'play' }, function () { hub.play(); }); return; }
+      take.arm();
+    }
     function pressPlay() {
       var s = store.get();
       if (!s.zone) return;
+      if (take.blocked()) { playFromHomie(); return; }
       if (s.playback === 'playing') {
         if (waiting()) return;
         holds.hold(bPlay);
@@ -485,10 +561,80 @@
     addBtn.hidden = !setup;
     addBtn.addEventListener('click', function () { if (setup) setup.open(); });
 
+    /* ---- The board on a screen --------------------------------------------- */
+    function openScreens(on) {
+      ui.screens = !!on && screens.offered();
+      keys.screens = null;
+      render();
+      if (ui.screens) popClose.focus();
+    }
+    scrBtn.addEventListener('click', function () { openScreens(!ui.screens); });
+    popClose.addEventListener('click', function () { openScreens(false); });
+    function outsideScreens(e) {
+      if (ui.screens && !pop.contains(e.target) && !scrBtn.contains(e.target)) openScreens(false);
+    }
+    document.addEventListener('pointerdown', outsideScreens);
+    function screenRow(d, s) {
+      var job = screens.job(d.id);
+      var st = screens.status(d, s);
+      var r = el('div', 'hd-screen' + (d.showing ? ' is-on' : '') + (st.tone ? ' is-' + st.tone : ''));
+      var text = el('div', 'hd-row-text');
+      text.appendChild(el('b', null, d.name));
+      var line = el('span', null, st.text);
+      if (st.tone === 'bad') line.setAttribute('role', 'status');
+      text.appendChild(line);
+      r.appendChild(text);
+      if (job) {
+        r.appendChild(waitingPill('hd-pill', job.what === 'show' ? 'Putting it up' : 'Taking it off'));
+        return r;
+      }
+      var mine = s.zone ? s.zone.id : null;
+      if (d.showing && mine && d.showing.zone !== mine) {
+        var follow = button('hd-pill', 'Have the board on ' + d.name + ' follow ' + s.zone.name);
+        follow.textContent = 'Follow ' + s.zone.name;
+        follow.addEventListener('click', function () { screens.show(d.id, mine); });
+        r.appendChild(follow);
+      }
+      var b = button('hd-pill' + (d.showing ? '' : ' is-solid'), (d.showing ? 'Take the board off ' : 'Show the board on ') + d.name);
+      b.textContent = d.showing ? 'Take it off' : 'Show the board';
+      b.addEventListener('click', function () {
+        if (d.showing) { screens.stop(d.id); return; }
+        if (!mine) { homie.say('Tune in to a speaker first, so the board knows which music to show.', 4500); return; }
+        screens.show(d.id, mine);
+      });
+      r.appendChild(b);
+      return r;
+    }
+    function renderScreens(s) {
+      var offered = screens.offered();
+      var n = screens.count();
+      scrBtn.hidden = !offered;
+      if (!offered && ui.screens) ui.screens = false;
+      scrBtn.classList.toggle('is-on', n > 0 || ui.screens);
+      setText(scrCount, n ? String(n) : '');
+      scrBtn.title = n ? 'The board is on ' + n + (n === 1 ? ' screen' : ' screens') : 'Put the board on a television or smart display';
+      scrBtn.setAttribute('aria-expanded', ui.screens ? 'true' : 'false');
+      pop.hidden = !ui.screens;
+      if (!ui.screens) return;
+      setText(popNote, 'The board shows what is playing, what is up next and Homie, big enough to read across a room. ' +
+        (s.zone ? 'It will follow ' + s.zone.name + ', the speaker you are tuned in to.' : 'Tune in to a speaker first, so it knows which music to show.'));
+      if (!changed('screens', screens.key() + '|' + (s.zone ? s.zone.id : ''))) return;
+      // Keep the keyboard where it was when the rows are drawn again.
+      var had = document.activeElement && popList.contains(document.activeElement)
+        ? Array.prototype.indexOf.call(popList.querySelectorAll('button'), document.activeElement) : -1;
+      clear(popList);
+      screens.list().forEach(function (d) { popList.appendChild(screenRow(d, s)); });
+      if (had >= 0) {
+        var again = popList.querySelectorAll('button');
+        (again[Math.min(had, again.length - 1)] || popClose).focus();
+      }
+    }
+
     /* ---- Keyboard --------------------------------------------------------- */
     function onKey(e) {
       if (setup && setup.isOpen()) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (ui.screens && e.key === 'Escape') { e.preventDefault(); openScreens(false); scrBtn.focus(); return; }
       var t = e.target;
       var typing = t === input || (t && t.isContentEditable) ||
         (t && (t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || (t.tagName === 'INPUT' && t !== range)));
@@ -615,7 +761,7 @@
     function renderZones(s) {
       var here = s.zone ? s.zone.id : '';
       if (ui.tuning && ui.tuning === here) { ui.tuning = null; clearTimeout(tuneTimer); }
-      var zKey = s.zones.map(function (z) { return z.id + z.name + z.playback + z.title + z.listeners; }).join('|');
+      var zKey = s.zones.map(function (z) { return z.id + z.name + z.playback + z.title + z.listeners + H.elsewhere.zoneLine(z); }).join('|');
       if (!changed('zones', zKey + '|' + here + '|' + s.connected + '|' + ui.tuning)) return;
       var keep = zList.scrollTop;
       clear(zList);
@@ -629,22 +775,27 @@
       s.zones.forEach(function (z) {
         var isHere = here === z.id;
         var asked = ui.tuning === z.id;
-        var b = button('hd-zone' + (isHere ? ' is-here' : '') + (asked ? ' is-asked' : ''));
-        b.appendChild(S.icon('speaker', isHere ? TEAL : MUTED, 3));
+        var busyWith = H.elsewhere.zoneLine(z);
+        var b = button('hd-zone' + (isHere ? ' is-here' : '') + (asked ? ' is-asked' : '') + (busyWith ? ' is-busy' : ''));
+        b.appendChild(S.icon('speaker', busyWith ? GOLD : (isHere ? TEAL : MUTED), 3));
         var text = el('div', 'hd-row-text');
         text.appendChild(el('b', null, z.name));
         var doing = z.playback === 'playing' ? (z.title ? 'Playing ' + z.title : 'Playing')
           : (z.playback === 'paused' ? (z.title ? 'Paused on ' + z.title : 'Paused') : 'Quiet');
+        // Another app has it: that is what is heard there, not Homie's queue.
+        if (busyWith) doing = busyWith;
         // The row this screen is on has its marker to fit in as well.
-        text.appendChild(el('span', null, isHere ? doing : dots([z.kind, doing])));
+        text.appendChild(el('span', null, isHere || busyWith ? doing : dots([z.kind, doing])));
         b.appendChild(text);
         if (asked) b.appendChild(waitingPill('hd-pill', 'Tuning in'));
         else b.appendChild(el('span', 'hd-pill' + (isHere ? ' is-solid' : ''), isHere ? 'Tuned in' : 'Tune in'));
-        b.title = dots([z.name, z.kind, doing, z.listeners ? z.listeners + ' tuned in' : '']);
+        b.title = dots([z.name, z.kind, doing, z.listeners ? z.listeners + ' tuned in' : '']) +
+          (busyWith ? '. ' + H.elsewhere.LIST_NOTE : '');
         if (isHere) { b.setAttribute('aria-current', 'true'); hereRow = b; }
         b.addEventListener('click', function () { tune(z); });
         zList.appendChild(b);
       });
+      if (s.zones.some(function (z) { return !!z.elsewhere; })) zList.appendChild(el('div', 'hd-zones-note', H.elsewhere.LIST_NOTE));
       zList.scrollTop = keep;
       // The speaker this screen is on should not be hidden down the list.
       if (hereRow && changed('zones.shown', here)) keepInView(zList, hereRow);
@@ -671,6 +822,44 @@
       var paused = s.playback === 'paused', st = !!s.starting;
       chipState.style.display = paused || st ? '' : 'none';
       setText(chipState, st ? 'Starting' : 'Paused');
+    }
+
+    /* Another app's music on this speaker: shown, never controlled. */
+    function renderElsewhere(s) {
+      var e = s.elsewhere;
+      if (!e) return;
+      var t = e.track;
+      if (changed('else.art', t ? [t.id, t.image || '', t.title, t.artist].join('|') : 'none:' + e.app)) {
+        clear(oArt);
+        if (t) oArt.appendChild(H.cover(t));
+        else oArt.appendChild(S.icon('speaker', GOLD, 8));
+        oArt.classList.toggle('is-blank', !t);
+        H.tint(oArt, t);
+      }
+      setText(oChipZone, s.zone ? s.zone.name : '');
+      oChipState.style.display = e.playback === 'paused' ? '' : 'none';
+      setText(oTitle, H.elsewhere.headline(s));
+      setText(oSong, t ? dots([t.title, t.artist]) : e.app + ' does not say what it is playing.');
+      setText(oWhy, H.elsewhere.why(s));
+      setText(oCost, H.elsewhere.cost(s));
+      // Pressed, and the speaker is still waking.
+      oTake.classList.toggle('is-waiting', !!s.starting);
+      setText(oTake, s.starting ? 'Starting\u2026' : 'Play from Homie instead');
+    }
+    /* The strip over the middle while the card is put aside, or while
+       somebody searches on a busy speaker. */
+    function renderOver(s, view) {
+      var e = take.busy();
+      var show = !!e && (take.armed() || view === 'search');
+      over.hidden = !show;
+      main.classList.toggle('has-over', show);
+      if (!show) return;
+      over.classList.toggle('is-armed', take.armed());
+      setText(overText, take.armed()
+        ? e.app + ' is still on ' + s.zone.name + '. Pressing play, or starting anything else here, stops it.'
+        : e.app + ' is playing on ' + s.zone.name + '. Playing something from Homie here stops it.');
+      overBtn.hidden = !take.armed();
+      setText(overBtn, 'Leave it alone');
     }
 
     function renderIdle(s) {
@@ -725,6 +914,9 @@
         s.queue.length + (s.queue.length === 1 ? ' song' : ' songs'),
         total ? Math.round(total / 60) + ' min' : ''
       ]));
+      var theirs = take.busy();
+      qNote.hidden = !theirs;
+      if (theirs) setText(qNote, 'Homie\u2019s own list for this speaker. ' + theirs.app + ' is what is playing.');
       if (!changed('queue', ids + '|' + adds.newQid() + '|' + landing + '|' + startKey(s) + '|' + (s.zone ? s.zone.id : ''))) return;
       var keep = qList.scrollTop;
       clear(qList);
@@ -860,7 +1052,8 @@
 
     /* ---- The bottom bar ---------------------------------------------------- */
     function renderProgress(s) {
-      var t = s.track, st = s.starting;
+      // Homie's own song is not what is heard while another app has the speaker.
+      var t = take.blocked() ? null : s.track, st = s.starting;
       var live = !!t && t.live === true;
       var timed = H.hasLength(t);
       var mode = st ? 'starting' : (!t ? 'none' : (live ? 'live' : (timed ? 'timed' : 'open')));
@@ -883,16 +1076,21 @@
     }
 
     function renderBar(s) {
-      var t = s.track, st = s.starting;
+      var st = s.starting;
+      // While the card about another app is up, the corner names what is
+      // really playing. The buttons still work: play takes the speaker over.
+      var theirs = take.blocked() ? s.elsewhere : null;
+      var t = theirs ? theirs.track : s.track;
+      bar.classList.toggle('is-elsewhere', !!theirs);
       if (changed('mini.art', t ? [t.id, t.image || '', t.title, t.artist, t.album].join('|') : '')) {
         clear(miniArt);
         if (t) miniArt.appendChild(H.cover(t));
         H.tint(miniArt, t);
       }
-      setText(miniTitle, t ? t.title : (st ? (st.title || 'Starting the music') : (s.zone ? 'Nothing playing' : 'No speaker yet')));
+      setText(miniTitle, t ? t.title : (theirs ? theirs.app : (st ? (st.title || 'Starting the music') : (s.zone ? 'Nothing playing' : 'No speaker yet'))));
       miniTitle.title = t ? t.title : '';
-      setText(miniArtist, t ? (t.artist || '') : (st || !s.zone ? '' : 'Pick something to start'));
-      bar.classList.toggle('is-paused', s.playback === 'paused');
+      setText(miniArtist, theirs ? dots([t ? theirs.app : '', 'not Homie\u2019s music']) : (t ? (t.artist || '') : (st || !s.zone ? '' : 'Pick something to start')));
+      bar.classList.toggle('is-paused', !theirs && s.playback === 'paused');
       bar.classList.toggle('is-off', !s.zone);
       if (changed('play', s.playback + '|' + !!st)) {
         clear(bPlay);
@@ -900,8 +1098,15 @@
         if (st) bPlay.appendChild(H.dots());
         else bPlay.appendChild(S.icon(s.playback === 'playing' ? 'pause' : 'play', DARK, 3));
         var word = st ? 'Starting' : (s.playback === 'playing' ? 'Pause (space)' : 'Play (space)');
+        keys['play.word'] = word;
+        keys['play.theirs'] = null;
         bPlay.title = word;
         bPlay.setAttribute('aria-label', word);
+      }
+      if (changed('play.theirs', theirs ? theirs.app : '')) {
+        var why = theirs ? 'Play from Homie instead (space). This stops ' + theirs.app + ' here.' : (keys['play.word'] || 'Play or pause (space)');
+        bPlay.title = why;
+        bPlay.setAttribute('aria-label', why);
       }
       var stopped = s.playback === 'stopped';
       bPrev.classList.toggle('is-dim', stopped);
@@ -947,6 +1152,9 @@
       if (view === 'now') renderNow(s);
       else if (view === 'idle') renderIdle(s);
       else if (view === 'search') renderSearch(s);
+      else if (view === 'elsewhere') renderElsewhere(s);
+      renderOver(s, view);
+      renderScreens(s);
       renderQueue(s);
       renderBar(s);
     }
@@ -988,6 +1196,9 @@
         if (typeof stopNotice === 'function') stopNotice();
         if (setup) setup.destroy();
         adds.destroy();
+        take.destroy();
+        screens.destroy();
+        document.removeEventListener('pointerdown', outsideScreens);
         holds.destroy();
         stopPress();
         clearInterval(timer);

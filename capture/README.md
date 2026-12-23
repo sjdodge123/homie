@@ -70,10 +70,25 @@ These steps are from Music Assistant's documentation for its
 - A listener that stopped reading did not hold up another listener.
 - Delay from audio entering ffmpeg to audio leaving a listener's decoder,
   measured with a timed tone: 0.12 to 0.19 seconds.
+- The test tone played through Music Assistant 2.11.1 on one Google Cast
+  speaker, twice, and was heard in the room on the second run. The stream
+  address was given straight to the speaker's queue, so no station was added.
+  Music Assistant read the stream as a radio station under the name the
+  server sends.
+- The speaker was about 5.5 seconds behind the source on the first run and
+  about 4.7 on the second. This is worked out from the moment Music Assistant
+  connected and the position the speaker reported, not from a microphone, and
+  it is two runs on one speaker.
+- The first run used ffmpeg's plain sine tone and was too quiet to notice at
+  the speaker's normal volume. The second was five times louder; the built-in
+  tone is now three times louder than plain, which keeps its beeps from
+  clipping. That last setting was checked for level only, not on a speaker.
 
-Not checked: capture from a real audio input, and the delay that Music
-Assistant and the speakers add on top. Others report a few seconds for that
-part, so expect the speakers to be audibly behind the source.
+So expect the speakers to be several seconds behind the source: fine in
+another room, an echo within earshot of it.
+
+Not checked: capture from a real audio input, a speaker group, and the delay
+as heard by a microphone.
 
 ## The other way in
 

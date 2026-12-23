@@ -10,6 +10,10 @@
  *   homie.say('Hold search while you talk.');   // a line from this screen
  *   homie.anticipate('skip', { dir: 1 });   // this screen just asked for it:
  *                                           // react now, not when the hub says so
+ *   homie.work({ anim: 'think', line: 'Putting the board up...' });
+ *                                           // busy with something slow that only
+ *                                           // this screen asked for; homie.work(null)
+ *                                           // when it is over
  *
  * now.reaction is null, or { anim, flip, at } while a reaction is playing:
  * enough for another canvas (the screensaver's big Homie) to play the same
@@ -36,6 +40,9 @@
     if (s.voice.phase === 'listening') return 'listen';
     if (s.voice.phase === 'thinking') return 'think';
     if (s.starting) return 'warm';   // asked for, and the speaker is still waking
+    // Somebody else's music has the speaker. It is not his to dance to: he
+    // is awake, and sits it out (see asideAnim below).
+    if (s.elsewhere) return 'idle';
     if (s.playback === 'playing') return 'dance';
     if (s.playback === 'paused') return 'idle';
     return 'sleep';
@@ -55,6 +62,8 @@
       listen: 'Homie is listening\u2026',
       think: 'Homie is looking\u2026',
       warm: 'Starting the music\u2026',
+      // Another app has the speaker. A board has nothing to press.
+      aside: kind === 'board' ? 'Homie is sitting this one out.' : 'Press play and Homie takes over.',
       // Voice search that did not work out. A desktop has a keyboard to fall back on.
       deaf: kind === 'desktop' ? "Homie can't hear yet. Type what you want instead."
         : "Homie can't hear yet. Add songs from a phone for now.",
@@ -147,9 +156,43 @@
       line: function (d) {
         return d.title ? "\u201c" + short(d.title, 40) + "\u201d wouldn't play. Skipping it." : "That one wouldn't play. Skipping it.";
       }
+    },
+    /* Another app took the speaker this screen is tuned in to, or let go
+       of it. Worked out on each screen from state.elsewhere, not sent by
+       the hub. */
+    elsewhere: {
+      anim: lib('react/voice-question', 'hark'), hold: 6000,
+      line: function (d) { return short(d.app || 'Another app', 24) + ' has started on this speaker. Homie is sitting it out.'; }
+    },
+    elsewhereOver: {
+      anim: lib('react/tuned-tune-in', 'greet'), hold: 4500,
+      line: function (d) { return short(d.app || 'The other app', 24) + ' has finished. The speaker is free.'; }
+    },
+    /* The board on a screen, asked for from this screen. data.line, where
+       given, is the hub's own sentence. */
+    boardUp: {
+      anim: lib('react/added-thumbs-up', 'cheer'), hold: 5500, keep: true,
+      line: function (d) { return 'The board is up on ' + short(d.name || 'that screen', 30) + '.'; }
+    },
+    boardDown: {
+      anim: lib('react/skip-wave-off', 'greet'), hold: 4500, keep: true,
+      line: function (d) { return d.stopped === false ? 'The board was not on ' + short(d.name || 'that screen', 30) + '.' : 'The board is off ' + short(d.name || 'that screen', 30) + '.'; }
+    },
+    boardNo: {
+      anim: 'oops', hold: 8000, keep: true,
+      line: function (d) { return d.line || 'That screen would not take the board.'; }
     }
     // 'play' and 'pause' have no reaction: the mood change says it.
   };
+
+  /* An animation from the library (ui/anim) when the page has loaded it,
+     else one that is always there. */
+  function lib(id, fallback) {
+    return function () { return H.sprites.ANIMS[id] ? id : fallback; };
+  }
+  /* What he does while another app has the speaker: sits and swings his
+     feet while it plays, twiddles his thumbs while it is paused. */
+  var asideAnim = { playing: lib('idle/swing-feet', 'idle'), paused: lib('idle/twiddle-thumbs', 'idle') };
 
   var STALE_MS = 1500; // an event older than this (joined late) is not replayed
   var SLOW_START_MS = 9000; // a start that has taken this long gets a second line
@@ -187,10 +230,12 @@
     var lastOut = { mood: '', line: '', who: '' };
     var expected = null;        // { type, dir, until } shown already, when this screen asked for it
     var slowTimer = null, addTimer = null;
+    var working = null;         // { anim, line } while this screen waits on something slow
 
     function baseLine(s) {
       if (pinned) return MOOD_LINES[pinned];
       if (!s.connected) return "Homie can't find the music. He'll keep trying.";
+      if (working && working.line) return working.line;
       if (!s.zone) return 'Which speaker shall Homie look after?';
       var v = s.voice;
       var mine = !v.owner || v.owner === hub.id;
@@ -224,6 +269,8 @@
         // The real hub says what went wrong in voice.text; the mock leaves it empty.
         return v.text ? short(v.text, 90) : MOOD_LINES.missed;
       }
+      // Somebody else's music has the speaker.
+      if (s.elsewhere) return short(s.elsewhere.app, 24) + ' has this speaker. ' + MOOD_LINES.aside;
       if (s.playback === 'playing' && s.track) return "Homie's dancing to " + short(s.track.title, TITLE_MAX) + '.';
       if (s.playback === 'paused') return MOOD_LINES.idle;
       return MOOD_LINES.sleep;
@@ -231,7 +278,11 @@
 
     /* The animation for a mood: the genre's dance while dancing. */
     function styleOf(s) { return H.danceStyleFor(s.track ? s.track.genres : null); }
-    function animFor(mood, s) { return mood === 'dance' ? styleOf(s).anim : mood; }
+    function animFor(mood, s) {
+      if (working && !pinned && (mood === 'idle' || mood === 'sleep' || mood === 'dance')) return working.anim;
+      if (mood === 'idle' && s.elsewhere && !pinned) return asideAnim[s.elsewhere.playback === 'paused' ? 'paused' : 'playing']();
+      return mood === 'dance' ? styleOf(s).anim : mood;
+    }
 
     function currentLine(s) {
       var line = said && Date.now() < said.until ? said.text : baseLine(s);
@@ -332,6 +383,14 @@
         if (echo) expected = null;
         else if (Date.now() - e.at <= STALE_MS) react(e.type, e.data, e.at);
       }
+      // Another app took this speaker, or let go of it, while this screen
+      // was tuned in. Tuning in to one that is already busy says so in the
+      // mood line; Homie taking it over is its own news.
+      if (zoneNow && zoneNow === zoneWas && !s.elsewhere !== !prev.elsewhere && !s.starting) {
+        said = null;
+        if (s.elsewhere) react('elsewhere', { app: s.elsewhere.app });
+        else if (s.playback !== 'playing' && !prev.starting) react('elsewhereOver', { app: prev.elsewhere.app });
+      }
       // A start that drags on gets a second line.
       if (s.starting && (!prev.starting || prev.starting.at !== s.starting.at)) {
         clearTimeout(slowTimer);
@@ -408,6 +467,18 @@
         setTimeout(publish, ms + 30);
         publish();
       },
+      /* This screen is waiting on something slow that is nobody else's
+         business (putting the board on a television): he looks busy and
+         says o.line until work(null). o.anim is an animation name, or a
+         function returning one. Other screens do not see it. */
+      work: function (o) {
+        working = o ? { anim: typeof o.anim === 'function' ? o.anim() : (o.anim || 'think'), line: o.line ? short(o.line, 90) : '' } : null;
+        if (o) said = null;
+        playing = '';
+        applyMood();
+        publish();
+      },
+      lib: lib,
       /* Demo harness: hold a mood whatever the state says. null lets go. */
       pin: function (mood) {
         pinned = mood || null;
