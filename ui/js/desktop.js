@@ -554,8 +554,9 @@
 
     /* ---- Add a Car Thing --------------------------------------------------- */
     /* The guided flow covers this screen while it is open and has the
-       keyboard to itself. Without a USB engine loaded there is no button. */
-    var setup = H.mountSetup && (opts.flasher || H.flasher)
+       keyboard to itself. With no USB engine (a browser too old to read it)
+       the flow still opens, and says which browser to use instead. */
+    var setup = H.mountSetup
       ? H.mountSetup(root, { flasher: opts.flasher || H.flasher, base: opts.installerBase || '/homie/firmware/installer/' })
       : null;
     addBtn.hidden = !setup;

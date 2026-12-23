@@ -331,6 +331,9 @@ class FakeCarThing {
   async close() {
     this.opened = false;
     this.claimed = false;
+    // The forgetsKeys fault: closing the link makes it forget that the
+    // guard on its key area was lifted.
+    if (this.faults.forgetsKeys) this.keysOpen = false;
     this.dropWaiter(domError('AbortError', 'The transfer was cancelled.'));
     // What the device had queued or was in the middle of is still there for
     // whoever opens it next: closing is the host's business, not the device's.
@@ -660,6 +663,7 @@ class FakeCarThing {
       this.writes += 1;
       this.written.push(Number(words[4]));
       if (this.faults.spoilWrite === this.writeCommands) this.storage[to + 7] ^= 0x20;   // "success", and a wrong byte on storage
+      if (this.faults.spoilFrom && this.writeCommands >= this.faults.spoilFrom) this.storage[to + 7] ^= 0x20;   // the same, every time from then on
       if (this.faults.quietWrite === this.writeCommands) return null;                    // written, but the answer never comes
       return true;
     }
@@ -690,7 +694,17 @@ class FakeCarThing {
       return true;
     }
     if (line === 'saveenv' || line === 'env save') {
-      this.storage.set(envImage(this.env), this.layout.env.offset);
+      const image = envImage(this.env);
+      // The wrongEnv fault: a setting comes out altered, sum and all. spoilEnv: a byte goes wrong on its way to storage.
+      if (this.faults.wrongEnv > 0) {
+        this.faults.wrongEnv -= 1;
+        const altered = Object.assign({}, this.env);
+        const name = Object.keys(altered).pop();
+        altered[name] = altered[name] + '?';
+        image.set(envImage(altered));
+      }
+      if (this.faults.spoilEnv > 0) { this.faults.spoilEnv -= 1; image[1] ^= 0x20; }   // in the sum itself: every setting still reads right
+      this.storage.set(image, this.layout.env.offset);
       this.envSaved += 1;
       return true;
     }

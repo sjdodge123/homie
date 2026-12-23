@@ -4,8 +4,10 @@
  * device and writes no file: it only waits, counts and reports.
  *
  * The real engine is js/flasher.js and this has the same shape. This file
- * installs itself as Homie.flasher only when there is no real engine loaded
- * before it, or when the address asks for it (?flasher=mock).
+ * installs itself as Homie.flasher only when the address asks for it
+ * (?flasher=mock, or any settings: ?flasher=pace:quick). It never steps in
+ * just because the real engine is missing: somebody adding a real Car Thing
+ * must not be walked through a rehearsal by mistake.
  *
  * The shape both have (js/flasher.js has the full account, and more calls
  * than the flow uses):
@@ -81,11 +83,11 @@
  *                               true, and the next call (reflash: true, the
  *                               unit being part-written by then) carries on
  *                               from where it stopped, even after the page
- *                               was reloaded: onStatus hears 'checking'
- *                               (progress step 0, "Checking what was written
- *                               before"), then 'kept' { step, bytes } or
- *                               'restarting'. resume: false writes it all
- *                               again
+ *                               was reloaded: onStatus hears 'checking' as it
+ *                               starts reading back what was written (the
+ *                               ordinary progress moves meanwhile), then
+ *                               'kept' { bytes } or 'restarting'. resume:
+ *                               false writes it all again
  *   .disconnect(device)         lets go of the device
  *
  * Failures reject with an Error whose code is 'cancelled', 'lost', 'busy',
@@ -116,6 +118,12 @@
  *             'burn'    the same Car Thing as last time, in USB mode
  *             'other'   a different Car Thing, never backed up, in USB mode
  *             'homie'   a different Car Thing that already runs Homie
+ *             'partial' another one, part-way through an install: it carries
+ *                       the installer's layout
+ *             'early'   one whose install, begun from this browser, stopped
+ *                       before its layout changed
+ *             'foreign' one whose layout is neither its own nor this
+ *                       installer's (other firmware, another build, none)
  *             'woke'    the same Car Thing, but it has started up normally
  *                       since it was last here (its screen lit), which
  *                       changes what is on it
@@ -129,12 +137,17 @@
  *             it and carries on more carefully) | 'lost' (the link stops and
  *             will not be roused: it has to be plugged in again, and the
  *             copy can then be carried on with) | 'verify' (it finishes and
- *             then fails its check) | 'busy'
- *   flash     'ok' | 'stall' (the link stops, the engine rouses it and goes
+ *             then fails its check) | 'busy' | 'folder' (another backup is
+ *             already going into the folder picked: 'busy' with folder: true)
+ *   flash     'ok' | 'hubfail' (the first step is announced and the hub then
+ *             fails: nothing was written) | 'quiet' (the same, with the Car
+ *             Thing going quiet: 'lost', nothing written) | 'stall' (the link stops, the engine rouses it and goes
  *             on) | 'lost' (the link stops and will not be roused: plug it
  *             in again, and the install carries on) | 'verify' | 'refused'
- *             (it will not start, and says that nothing was written: wrote
- *             is false)
+ *             (it will not start: wrote is false, or true when an earlier
+ *             install had left this Car Thing part-written)
+ *   os        'this' | 'windows' | 'other': which computer the flow should
+ *             take this to be, for its Windows driver step
  *   pace      'quick' (a few seconds each) | 'demo' (under a minute each) |
  *             'real' (about eight minutes to back up, eleven to install)
  *   failAt    how far through a run that fails gets, 0 to 1
@@ -175,13 +188,18 @@
     support: [['ok', 'ready'], ['insecure', 'not a secure address'], ['no-webusb', 'no USB in this browser'],
       ['no-files', 'nowhere to save the copy'], ['no-installer', 'no installer on the hub'], ['real', 'really check this browser']],
     connect: [['burn', 'the same Car Thing, in USB mode'], ['other', 'a different Car Thing, in USB mode'], ['homie', 'one that already runs Homie'],
+      ['partial', 'another one, part-way through an install'], ['early', 'one whose install stopped before its layout changed'],
+      ['foreign', 'one with some other layout, or none'],
       ['woke', 'the same one, but it has started up since'], ['normal', 'a Car Thing not in USB mode'], ['unknown', 'a device that does not answer'],
       ['cancelled', 'the chooser is closed'], ['busy', 'something else is using it'], ['lost', 'it drops off the cable']],
     backup: [['ok', 'works'], ['stall', 'the link hiccups and recovers'], ['lost', 'the link stops: plug it in again'],
-      ['verify', 'fails its check'], ['busy', 'something else is using it']],
-    flash: [['ok', 'works'], ['stall', 'the link hiccups and recovers'], ['lost', 'the link stops: plug it in again'],
+      ['verify', 'fails its check'], ['busy', 'something else is using it'], ['folder', 'another copy is using that folder']],
+    flash: [['ok', 'works'], ['hubfail', 'the hub fails on the first piece'], ['quiet', 'it goes quiet before anything is written'],
+      ['stall', 'the link hiccups and recovers'], ['lost', 'the link stops: plug it in again'],
       ['verify', 'fails its check'], ['refused', 'will not start']],
-    pace: [['quick', 'a few seconds'], ['demo', 'under a minute'], ['real', 'as slow as the real thing']]
+    pace: [['quick', 'a few seconds'], ['demo', 'under a minute'], ['real', 'as slow as the real thing']],
+    // Not the engine's business: the flow asks, to show or leave out the Windows driver step.
+    os: [['this', 'whatever this is'], ['windows', 'Windows'], ['other', 'not Windows']]
   };
   var WORKING = { connect: 'burn', backup: 'ok', flash: 'ok' };
 
@@ -220,7 +238,7 @@
   H.createMockFlasher = function (initial) {
     var set = Object.assign({
       support: 'ok', connect: 'burn', backup: 'ok', flash: 'ok',
-      pace: 'demo', failAt: 0.45, sticky: false, twice: true, name: 'GX-CHIP'
+      pace: 'demo', failAt: 0.45, sticky: false, twice: true, name: 'GX-CHIP', os: 'this'
     }, initial || {});
     var desk = readDesk();
     var units = desk && desk.units && desk.units.length ? desk.units : [{ unit: 'pretend-unit-0001', state: 'stock', boots: 0 }];   // the pretend desk
@@ -325,6 +343,22 @@
             // Somebody has plugged in another one.
             if (outcome === 'other') { plugIn('stock'); outcome = 'burn'; }
             if (outcome === 'homie') { plugIn('homie'); outcome = 'burn'; }
+            // One an install was started on some other time: its copy from
+            // then is in a folder this page has never seen.
+            if (outcome === 'partial') { plugIn('partial'); finished['car-thing-backup-from-before-' + onCable.unit] = onCable.unit; keep(); outcome = 'burn'; }
+            // One an install was begun on from this browser and stopped so
+            // early that it still shows a Car Thing's own layout. Only this
+            // browser's note knows; its copy from before is in a folder
+            // this page has never seen.
+            if (outcome === 'early') {
+              plugIn('begun');
+              memo = { unit: onCable.unit, done: 8 * MB };
+              finished['car-thing-backup-from-before-' + onCable.unit] = onCable.unit;
+              keep();
+              outcome = 'burn';
+            }
+            // One with no layout on it that can be read.
+            if (outcome === 'foreign') { plugIn('foreign'); outcome = 'burn'; }
             // The same one, after a plug-in that let it start up normally.
             if (outcome === 'woke') { onCable.boots++; restarted = false; outcome = 'burn'; keep(); }
             // Fresh into USB mode: it is restarted into burn mode, and the
@@ -356,9 +390,21 @@
         if (wrong) return Promise.reject(wrong);
         var outcome = take('backup');
         if (outcome === 'busy') return Promise.reject(fail('busy', 'The device is in use by something else.', { replug: true }));
+        // Another backup, in another tab say, is already going into the folder picked.
+        if (outcome === 'folder') return Promise.reject(fail('busy', 'Another backup is already being made into that folder.', { job: 'backup', folder: true }));
         // What is on it has to look like a Car Thing's own software.
+        // The engine's own note says an install on this very one was begun
+        // from this browser.
+        if (onCable.state === 'begun') {
+          return Promise.reject(fail('unsupported', 'A flash of this Car Thing was begun from this browser and not finished, so what is on it now is no longer all its original software and is not kept as a backup of it.', { begun: true }));
+        }
+        // No readable layout on it at all; or an installer's, not its own.
+        // Said at once, before any long read.
+        if (onCable.state === 'foreign') {
+          return Promise.reject(fail('unsupported', 'This Car Thing does not hold a stock partition table, or the one this hub\u2019s installer writes, so it cannot be backed up from here.', { unplaced: true }));
+        }
         if (onCable.state !== 'stock') {
-          return Promise.reject(fail('unsupported', 'This Car Thing no longer holds its original software, so there is nothing to back up.'));
+          return Promise.reject(fail('unsupported', 'This Car Thing\u2019s storage is laid out as an installer leaves it, not like a stock one, so there is nothing of its own to back up.', { unmatched: true }));
         }
         var unit = onCable;
         var sizes = PART_MB.map(function (mb) { return mb * MB; });
@@ -403,11 +449,19 @@
           var stops = outcome === 'stall' || outcome === 'lost';
           var stallAt = stops ? from + (total - from) * Math.max(0.02, Math.min(0.98, Number(set.failAt) || 0.45)) : Infinity;
           var stalledUntil = 0;
+          // The parts kept from an earlier try are compared with the Car
+          // Thing first, reported as phase 'check' with nothing done.
+          var compareMs = kept ? pace().stall : 0, began = Date.now();
           var timer = setInterval(function () {
             if (o.signal && o.signal.aborted) {
               stop();
               gone();   // the device keeps sending: only replugging clears it
               reject(fail('cancelled', 'Stopped.', { replug: true }));
+              return;
+            }
+            if (compareMs && Date.now() - began < compareMs) {
+              var c = Math.min(kept - 1, Math.floor((Date.now() - began) / compareMs * kept));
+              if (o.onProgress) o.onProgress({ part: c + 1, parts: sizes.length, done: 0, total: total, name: 'part-' + (c + 1), partDone: 0, partTotal: sizes[c], phase: 'check' });
               return;
             }
             if (stalledUntil) {
@@ -456,6 +510,10 @@
         });
       },
 
+      /* For the rehearsal's "choose the folder with its copy": the pretend
+         folders that hold a finished backup, and whose each is. */
+      folders: function () { return Object.keys(finished).map(function (name) { return { name: name, unit: finished[name] }; }); },
+
       /* What an unfinished backup in this folder could be carried on from:
          { files, of, bytes, file }, or null when there is nothing. */
       backupProgress: function (folder) {
@@ -491,13 +549,15 @@
         o = o || {};
         var wrong = mine(device);
         if (wrong) return Promise.reject(wrong);
-        if (!accepted.length) {
-          return Promise.reject(fail('no-backup', 'Nothing is written to a Car Thing until its original software is backed up.'));
-        }
+        // Called plainly with no backup on the page, it still reads the Car
+        // Thing and says which kind it is; nothing is written.
         var unit = onCable;
         var outcome = take('flash');
+        // Every failure says whether the Car Thing may have been changed:
+        // true only if this try wrote, or the note says this one was begun on.
+        var begunHere = function () { return unit.state === 'partial' && !!memo && memo.unit === unit.unit; };
         if (outcome === 'refused') {
-          return Promise.reject(fail('installer', 'A file the hub should hand out is missing.', { wrote: false }));
+          return Promise.reject(fail('installer', 'A file the hub should hand out is missing.', { wrote: begunHere() }));
         }
         // A step with nothing to send still takes a moment.
         var sizes = STEPS.map(function (s) { return Math.max(4, s.mb) * MB; });
@@ -515,17 +575,29 @@
         if (sessionBackup) settle = Promise.resolve('session');
         else {
           var identity = 256 * MB;
+          // The reading that recognises the Car Thing, before the hub is
+          // asked anything: step 0 of none, counted in its own bytes.
           settle = run(0, identity, pace().match, false, function (done) {
-            tell({ step: 0, steps: STEPS.length, label: 'Checking this is the Car Thing that was backed up',
-              done: 0, total: total, stepDone: done, stepTotal: identity });
+            tell({ step: 0, steps: 0, label: 'Checking this is the Car Thing that was backed up', done: done, total: identity });
           }).then(function () {
             if (unit.state === 'stock') {
               if (accepted.indexOf(unit.unit) >= 0) return 'backup';
-              throw fail('no-backup', 'No backup on this page is of the Car Thing that is plugged in. Back this one up first.', { otherUnit: true });
+              throw fail('no-backup', 'No backup on this page is of the Car Thing that is plugged in. Back this one up first.', { otherUnit: true, wrote: false });
+            }
+            // Begun on, and still showing its own layout: it matches its own
+            // earlier backup if that has been shown to this page, and
+            // nothing else opens the way. A note never authorises a write.
+            if (unit.state === 'begun') {
+              if (accepted.indexOf(unit.unit) >= 0) return 'backup';
+              throw fail('no-backup', 'A flash of this Car Thing was begun from this browser and not finished. Show the backup that was made of it before that flash.', { begun: true, wrote: true });
+            }
+            // No readable layout on it at all: refused whatever is asked.
+            if (unit.state === 'foreign') {
+              throw fail('no-backup', 'This Car Thing cannot be placed: its partition table is neither the original one nor the one this hub\u2019s installer writes. scripts/flash-panel.sh can still write it.', { unplaced: true, wrote: false });
             }
             if (o.reflash) return 'reflash';
             throw fail('no-backup', 'This Car Thing no longer holds what a backup could be matched against, which is what a ' +
-              'part-finished or earlier flash leaves behind. If its backup is the one this page has, flash it again as a re-flash.', { unmatched: true });
+              'part-finished or earlier flash leaves behind. If its backup is the one this page has, flash it again as a re-flash.', { unmatched: true, wrote: begunHere() });
           });
         }
         return settle.then(function (matched) {
@@ -534,16 +606,30 @@
           var from = Promise.resolve(0);
           if (o.resume !== false && memo && unit.state === 'partial') {
             var had = memo.unit === unit.unit && memo.done > 0 ? memo.done : 0;
-            var sample = 64 * MB;
             say('checking', {});
-            from = run(0, sample, pace().match / 2, false, function (done) {
-              tell({ step: 0, steps: STEPS.length, label: 'Checking what was written before', done: 0, total: total, stepDone: done, stepTotal: sample });
+            // It reads back what it wrote, chunk by chunk, with the ordinary
+            // progress moving, and then says what it found in place.
+            from = run(0, had || 16 * MB, pace().match / 2, false, function (done) {
+              if (!had) return;
+              var w = at(done);
+              tell({ step: w.step + 1, steps: STEPS.length, label: STEPS[w.step].label,
+                done: done, total: total, stepDone: done - w.upTo, stepTotal: sizes[w.step] });
             }).then(function () {
-              if (had) say('kept', { step: at(had).step + 1, bytes: had }); else say('restarting', {});
+              if (had) say('kept', { bytes: had }); else say('restarting', {});
               return had;
             });
           }
           return from.then(function (start) {
+            var changed = unit.state !== 'stock';   // an earlier try had already written to it
+            // The first step is announced, and then it fails before a byte
+            // has gone across: the hub, or the Car Thing going quiet.
+            if (outcome === 'hubfail' || outcome === 'quiet') {
+              tell({ step: 1, steps: STEPS.length, label: STEPS[0].label, done: start, total: total, stepDone: 0, stepTotal: sizes[0] });
+              if (outcome === 'quiet') gone();
+              throw outcome === 'hubfail'
+                ? fail('installer', 'A file the hub should hand out could not be fetched.', { wrote: changed })
+                : fail('lost', 'The Car Thing stopped answering.', { replug: true, wrote: changed });
+            }
             unit.state = 'partial';   // from the first write it is no longer as it was
             memo = { unit: unit.unit, done: start };
             keep();
@@ -587,7 +673,8 @@
               unit.state = 'homie';
               memo = null;
               keep();
-              return { steps: STEPS.length, bytes: total, matched: matched, resumedFrom: start, recovered: recovered };
+              return { steps: STEPS.length, bytes: total, matched: matched, resumedFrom: start, recovered: recovered,
+                readBack: { bytes: total, of: total, environment: true } };
             });
           });
         });
@@ -620,5 +707,5 @@
     return out;
   }
 
-  if (!H.flasher || /[?&]flasher=/.test(location.search)) H.flasher = H.createMockFlasher(fromAddress());
+  if (/[?&]flasher=/.test(location.search)) H.flasher = H.createMockFlasher(fromAddress());
 })(window.Homie = window.Homie || {});
