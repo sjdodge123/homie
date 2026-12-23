@@ -31,13 +31,16 @@ COPY hub/homie_hub ./homie_hub
 COPY ui ./ui
 COPY --chmod=755 hub/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
-# The one folder the hub writes to: published panel firmware and its upload
-# token. Mount something over it to keep them across upgrades.
-RUN mkdir /firmware && chown homie:homie /firmware
-VOLUME /firmware
+# The two folders the hub writes to. /firmware holds published panel firmware
+# and its upload token; /state holds what the hub remembers, which today is
+# the names given to panels. Mount something over each to keep them across
+# upgrades.
+RUN mkdir /firmware /state && chown homie:homie /firmware /state
+VOLUME ["/firmware", "/state"]
 
 ENV HOMIE_UI_DIR=/app/ui \
     HOMIE_FIRMWARE_DIR=/firmware \
+    HOMIE_STATE_DIR=/state \
     HOMIE_PORT=8380 \
     MA_URL=http://127.0.0.1:8095 \
     PYTHONUNBUFFERED=1 \

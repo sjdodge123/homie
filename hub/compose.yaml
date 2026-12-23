@@ -109,17 +109,29 @@ services:
       - HOMIE_FIRMWARE_DIR=/firmware
       - HOMIE_FIRMWARE_TOKEN=${HOMIE_FIRMWARE_TOKEN:-}
       - LOG_LEVEL=${LOG_LEVEL:-info}
+      # Where the hub keeps what it remembers: the names given to panels.
+      # Without it they are forgotten each time the hub restarts.
+      - HOMIE_STATE_DIR=/state
     volumes:
       # KEEP. Panel firmware published to this hub, which panels update
       # themselves from, and the upload-token file if you use one. Empty
       # until somebody publishes a build; about a gigabyte after the first.
       # Lose it and panels are offered no updates until a build is published
-      # again. It is the only thing the hub itself stores.
+      # again.
       #
       # The hub runs as whoever owns this folder, so it can always write
       # here. If Docker had to make the folder, the hub takes it over as
       # user 1000.
       - ${HOMIE_DATA_DIR:-./data}/firmware:/firmware
+      # KEEP. What the hub remembers: the names given to panels. Lose it and
+      # every panel goes back to "Panel 1", "Panel 2", and so on.
+      #
+      # A volume Docker makes by itself, not a folder beside the others: a
+      # hub that is already running gains it on its next start with nothing
+      # to create first. (A missing folder stops the container appearing at
+      # all on some NAS systems.) "docker compose down -v" would delete it.
+      # The hub hands it to whichever user it runs as.
+      - homie-state:/state
 
   # Optional (profile "youtube"): only needed for the YouTube Music source.
   # Google requires a "proof of origin" token before anything plays, and this
@@ -186,6 +198,7 @@ services:
 
 volumes:
   hf-hub-cache:
+  homie-state:
 
 # If port 8095 is already taken on your server, Music Assistant stops at
 # startup with "address already in use" and has no setting you can reach to
