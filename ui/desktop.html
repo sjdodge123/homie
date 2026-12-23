@@ -35,12 +35,14 @@
 <script src="js/elsewhere.js"></script>
 <script src="js/screens.js"></script>
 <script src="js/adding.js"></script>
-<!-- Add a Car Thing: the guided flow, and the USB engine it drives. The real
-     engine (js/flasher.js, Homie.flasher) goes on the line before the
-     pretend one when it exists; the pretend one then stands aside unless the
-     address asks for it with ?flasher=mock. Until then the flow is a
-     rehearsal, and says so on every screen. -->
+<!-- Add a Car Thing: the guided flow, and the USB engine it drives
+     (js/flasher.js, Homie.flasher). The pretend engine after it stands aside
+     unless the address asks for it with ?flasher=mock (or any ?flasher=
+     settings): the flow is then a rehearsal, and says so on every screen.
+     A browser too old to read js/flasher.js is left with no engine, and the
+     flow tells it to use an up-to-date Chrome or Edge. -->
 <script src="js/setup.js"></script>
+<script src="js/flasher.js"></script>
 <script src="js/flasher-mock.js"></script>
 <script src="js/desktop.js"></script>
 <!-- The animation library (anim/README.md): Homie's reactions take their

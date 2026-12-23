@@ -619,6 +619,7 @@ Written on the screens themselves, so nobody needs this file to follow them.
 | 2. Check this browser | Nothing: it checks by itself. | "This browser can do it", or exactly what to do instead (below). |
 | 3. USB mode | Unplug; hold buttons 1 and 4, the outer two of the four long ones on top, **before** the cable goes in; plug in while holding; count to three and let go. | A drawing of the Car Thing with 1 and 4 marked "hold". The screen must stay dark; if it lights up it has started up normally, and the answer is to unplug and do it again. From the second time on, a tip: a rubber band or a clothes peg over the two buttons. |
 | 4. Connect | Press one button, **Find my Car Thing**, and pick the Car Thing in the browser's own list of USB devices (listed as GX-CHIP). The browser asks twice, and the screen says so beforehand: the first pick makes the Car Thing restart into the mode that can be copied from, and a browser forgets a device that restarts. | Three rows (first pick, it restarts, second pick) that tick off, and the same button changing its words: "Pick it in the list the browser has opened…", "It is restarting. About ten seconds…", "Pick it once more". The restart is never shown as an error. |
+| 4, on Windows, the first time on that computer | Set the WinUSB driver for the Car Thing with the free Zadig tool: run it, pick the Car Thing (usually GX-CHIP; USB ID 1B8E C003), check the driver is WinUSB, press Install Driver, then unplug and plug back in holding the buttons. | The five steps, Zadig's address to copy, and a warning to change only the Car Thing in Zadig. Remembered once done; "Windows driver steps" on the connect screen brings it back. Other computers never see it. |
 | 5. Back up | Choose a folder, once, such as Documents. | How long to expect (7 to 10 minutes on most; up to 40 and perhaps a replug on one whose connection will not stay up). Then the do-not-unplug screen (below) with which part it is on, how much has been copied, time left, and a line saying how it is going. Then "complete and checked", with the folder to keep. |
 | 6. Install Homie | Press Install Homie. | The do-not-unplug screen with step n of m and the engine's name for it, one bar for the whole install, and time left. Ten minutes or more. |
 | 7. First start | First: unplug it from the computer (safe now) and give it power where it will live. Then: wait. | "Homie is installed. Now give it power", then the waiting screen: "Leave it plugged in until Homie appears", with a clock counting up and what to expect (a dark screen for a while, then "Pair this panel"). |
@@ -766,6 +767,7 @@ that is so, and has one button for the way back.
 | The device is a Car Thing that is switched on normally | Not in USB mode: back to step 3. |
 | The device does not answer as a Car Thing in USB mode should | Says what it calls itself; back to step 3, or choose again. |
 | Something else has the device open | Close the other tab or program, replug in USB mode. |
+| On Windows, the browser could not open the Car Thing (the engine reports this as `'busy'` too) | "Windows would not let the browser open it": the usual reason is the missing driver, and **Show me the driver steps** goes to them. The connect screen also says, on Windows, that a Car Thing that is not in the list or cannot be opened usually means the driver. |
 | The cable dropped while connecting | Back to step 3; if it happens twice, another USB-C to USB-C cable or another socket. |
 | The connection stopped while copying and would not come back | The plug-it-back-in card (above): what is safe, the steps, and **It's plugged back in**, which finds the Car Thing and carries on. "Start a new copy instead" is there too. |
 | The Car Thing plugged back in is another one, or has started up normally since | "This is not the Car Thing the copy was reading" (above). Nothing was touched; the person chooses. |
@@ -843,23 +845,28 @@ to the number the progress reports gave. Before the backup it fetches
 (`installerBase`); it is never read from the address, because what is written
 to a Car Thing must not be something a link can choose.
 
-`desktop.html` does not load `js/flasher.js` yet: the line for it, just
-before `js/flasher-mock.js`, is marked there. Until it is added, Add a Car
-Thing is a rehearsal and says so on every screen. The flow has only ever been
-run against the pretend engine.
+`desktop.html` loads `js/flasher.js`, so Add a Car Thing is the real thing
+there: it reaches a real Car Thing over USB, copies it and writes to it. The
+pretend engine after it stands aside unless the address asks for it
+(`?flasher=mock`, or any `?flasher=` settings). A browser too old to read
+`js/flasher.js` is left with no engine at all, and the flow then says the
+same as for a browser with no WebUSB: use an up-to-date Chrome or Edge. The
+screens themselves have only ever been walked with the pretend engine.
 
 #### Rehearsing it with no hardware
 
 `js/flasher-mock.js` is a pretend engine: it touches no device and saves no
-file, it only waits and counts. It is what `Homie.flasher` is until a real
-engine is loaded before it, and it can always be asked for with
-`?flasher=mock`. With it the flow says "Rehearsal" on every screen, skips the
+file, it only waits and counts. It takes the real engine's place only when
+the address asks, `desktop.html?setup=1&flasher=mock`, and never because the
+real one is missing: nobody adding a real Car Thing should be walked through
+a rehearsal by mistake. With it the flow says "Rehearsal" on every screen, skips the
 folder chooser and the installer check, and shows a strip of switches along
 the bottom that choose what happens next:
 
 | Switch | Values |
 | --- | --- |
 | Browser check (`support`) | `ok`, `insecure`, `no-webusb`, `no-files`, `no-installer`, or `real` to look at this browser as a real engine would |
+| This computer is (`os`) | `this` (whatever it really is), `windows`, `other`: whether the flow shows its Windows driver step |
 | Plugged in next (`connect`) | `burn` (the same Car Thing as last time, in USB mode), `other` (a different Car Thing, never copied), `homie` (a different one that already runs Homie), `woke` (the same one, after it has started up normally), `normal`, `unknown`, `cancelled`, `busy`, `lost`. As with a real one, a Car Thing takes two picks (`twice: false` makes it one). |
 | The copy (`backup`) | `ok`, `stall` (the link stops, the engine rouses it and carries on carefully), `lost` (the link stops and has to be plugged in again; the copy carries on afterwards), `verify` (fails its check), `busy` |
 | The install (`flash`) | `ok`, `stall` (the link stops, the engine rouses it and goes on), `lost` (the link stops and has to be plugged in again; the install carries on afterwards), `verify`, `refused` (will not start, and says nothing was written) |

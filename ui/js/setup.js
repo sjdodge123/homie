@@ -131,6 +131,8 @@
     usbAgain: { line: 'Same again: hold 1 and 4, then plug it in.', loop: ['idle/torch', 'idle'] },
     connect: { line: 'One button. The browser asks you to pick it twice.', loop: ['idle/binoculars', 'listen'] },
     choosing: { line: "Pick it in the browser's list\u2026", loop: ['idle/binoculars', 'listen'] },
+    driver: { line: 'Windows needs a driver for it first. Once per computer, then never again.', loop: ['idle/loose-bolt', 'think'] },
+    driverNeeded: { line: "Windows wouldn't let the browser open it. That is usually the driver.", once: ['oops', 'oops'], loop: ['idle/loose-bolt', 'think'] },
     restarting: { line: 'It is restarting. About ten seconds. Nothing to do.', loop: ['idle/check-watch', 'warm'] },
     again: { line: 'It has restarted, ready for us. Pick it once more.', loop: ['idle/binoculars', 'listen'] },
     found: { line: 'Found it. Hello, Car Thing.', once: ['react/tuned-handshake', 'greet'], loop: ['idle/stand', 'idle'] },
@@ -330,6 +332,35 @@
     var installUi = null; // the same for an install
     var audio = null, chimeTimer = null, called = null;   // the sound, its repeat, and the notification that is up
 
+    /* Windows will not let a browser open the Car Thing until the WinUSB
+       driver is set for it; nothing else needs this. The rehearsal can be
+       told which it is on (the pretend engine's os setting). */
+    var WIN_KEY = 'homie.setup.winusb';
+    function onWindows() {
+      if (pretend && flasher.options) {
+        var os = flasher.options().os;
+        if (os === 'windows') return true;
+        if (os === 'other') return false;
+      }
+      try {
+        var data = navigator.userAgentData;
+        if (data && data.platform) return /^win/i.test(data.platform);
+        return /^win/i.test(navigator.platform || '');
+      } catch (e) { return false; }
+    }
+    /* Done once per computer: remembered, so it is not asked for again. A
+       rehearsal sets no driver, so what is said in one is kept for that
+       page load only and never where the real flow looks. */
+    var rehearsedDriver = false;
+    function driverDone() {
+      if (pretend) return rehearsedDriver;
+      try { return window.localStorage.getItem(WIN_KEY) === 'done'; } catch (e) { return false; }
+    }
+    function markDriver() {
+      if (pretend) { rehearsedDriver = true; return; }
+      try { window.localStorage.setItem(WIN_KEY, 'done'); } catch (e) { /* asked again next time, then */ }
+    }
+
     function fresh() {
       return {
         step: 'need',
@@ -362,6 +393,8 @@
         flashLosts: 0,    // times this install needed the Car Thing plugged in again
         flashRecovered: 0,   // stalls the engine got over by itself during this install
         flashKept: null,  // what the try that is running found in place: { bytes } or { restart: true }
+        flashChecking: false,   // it is reading back what an earlier try wrote
+        retryReflash: false,    // the try that could not start was a re-flash: the next one is too
         flashSaved: null, // how far the install has got: { done, total }
         fromStart: false, // the next install writes everything again (after a finished one that would not start)
         quiet: false,     // the person silenced the sound
@@ -424,7 +457,7 @@
     if (pretend && flasher.choices && flasher.options) {
       rehearse.appendChild(el('b', null, 'Rehearsal'));
       rehearse.appendChild(el('span', null, 'Choose what happens next:'));
-      var NAMES = { support: 'Browser check', connect: 'Plugged in next', backup: 'The copy', flash: 'The install', pace: 'Each takes' };
+      var NAMES = { support: 'Browser check', os: 'This computer is', connect: 'Plugged in next', backup: 'The copy', flash: 'The install', pace: 'Each takes' };
       Object.keys(NAMES).forEach(function (k) {
         if (!flasher.choices[k]) return;
         var label = el('label');
@@ -440,6 +473,7 @@
           var patch = {};
           patch[k] = pick.value;
           flasher.options(patch);
+          if (k === 'os' && isOpen && !st.busy) render();   // the Windows-only words come and go
         });
         label.appendChild(pick);
         rehearse.appendChild(label);
@@ -815,10 +849,20 @@
     /* One button finds the Car Thing, on the connect screen and on the
        plug-it-back-in card. Its words follow st.join; nothing else on the
        screen moves while they change. */
+    var joinTry = 0;   // goes up for each try, and whenever one is walked away from
+    function leaveJoin() {
+      joinTry++;
+      st.join = '';
+      st.picks = 0;
+      st.status = '';
+    }
     function paintJoin() {
       if (!joinUi) return;
       var j = st.join;
       var waiting = j === 'choosing' || j === 'restarting';
+      // Nothing else on the screen leads away while the browser's list is
+      // open or the Car Thing is restarting.
+      (joinUi.others || []).forEach(function (b) { b.disabled = waiting; });
       setText(joinUi.button, j === 'choosing' ? 'Pick it in the list the browser has opened\u2026'
         : j === 'restarting' ? 'It is restarting. About ten seconds\u2026'
         : j === 'again' ? 'Pick it once more' : joinUi.first);
@@ -856,7 +900,12 @@
       // or of an install.
       var here = st.phase === 'replug' && (st.step === 'backup' || st.step === 'flash') ? st.step : 'connect';
       var asked = st;
-      var mine = function () { return st === asked && st.step === here && (here === 'connect' || st.phase === 'replug'); };
+      var attempt = ++joinTry;
+      // Still the try the screen is waiting on: not one that was left for
+      // the driver steps, another screen or a later try.
+      var mine = function () {
+        return st === asked && joinTry === attempt && st.step === here && (here === 'connect' ? st.phase === 'ready' : st.phase === 'replug');
+      };
       st.status = '';
       st.joinError = null;
       st.join = 'choosing';
@@ -914,6 +963,11 @@
         if (err && err.code === 'reconnect') { st.join = 'again'; st.picks = 1; render(); return; }
         st.picks = 0;
         var code = (err && err.code) || 'failed', message = (err && err.message) || '';
+        // 'busy' with a job named is the engine saying this Car Thing is in
+        // the middle of a copy or an install on this page. Without one, the
+        // device could not be opened, which is where the Windows driver
+        // advice belongs.
+        if (code === 'busy' && err && err.job) code = 'working';
         if (here !== 'connect') { st.joinError = { code: code, detail: message }; render(); return; }
         go('connect', 'error', code, message);
       });
@@ -1032,6 +1086,14 @@
             onProgress: function (g) {
               if (st !== asked || st.busy !== 'backup' || !g) return;
               seenParts = g.parts || seenParts;
+              // A try that carries on first compares the parts it already
+              // has with the Car Thing: about a minute, reported with nothing
+              // done. The bar stays where the copy had got to.
+              if (g.phase === 'check' && !g.done && st.kept) {
+                var had = st.saved && g.total ? Math.max(0, Math.min(1, (st.saved.bytes || 0) / g.total)) : 0;
+                showProgress(had, 'Comparing what was copied before with the Car Thing: part ' + g.part + ' of ' + g.parts, 'About a minute. Then the copy carries on from where it stopped.');
+                return;
+              }
               // done and total are meant to cover the whole backup. An engine
               // that counts each part from nothing is followed all the same.
               if (g.part > lastPart && lastPart && g.done < lastDone) perPart = true;
@@ -1077,7 +1139,10 @@
           // The engine says when only replugging will do. A cable that
           // dropped always needs it; a folder that could not be written
           // does not, so the person can pick another without starting over.
-          var replug = !!(err && err.replug) || code === 'lost' || code === 'verify' || code === 'failed' || code === 'busy';
+          // 'busy' with folder: another backup is already going into the
+          // folder that was picked. The Car Thing is fine; pick another.
+          var folderBusy = code === 'busy' && !!(err && err.folder);
+          var replug = !folderBusy && (!!(err && err.replug) || code === 'lost' || code === 'verify' || code === 'failed' || code === 'busy');
           // What is safe, as the engine's own note in the folder has it:
           // that is what will really be carried on.
           if (err && err.kept) st.saved = fromKept(err.kept, st.saved);
@@ -1101,9 +1166,10 @@
             go('backup', 'replug', 'lost', (err && err.detail) || '');
           }
           else if (!replug && st.device) {
-            forgetCopy();
+            // Whoever is using that folder still needs what is remembered about it.
+            forgetCopy(folderBusy);
             st.backup = null;
-            go('backup', 'ready', code === 'cancelled' ? 'no-folder' : (code === 'disk' || code === 'exists' ? 'folder' : 'refused'), message);
+            go('backup', 'ready', code === 'cancelled' ? 'no-folder' : (code === 'disk' || code === 'exists' || folderBusy ? 'folder' : 'refused'), message);
           }
           else {
             forgetCopy();
@@ -1226,6 +1292,7 @@
       if (!installUi) return;
       var k = st.flashKept;
       var line = st.stalled ? 'The connection hiccuped. Homie is trying again by itself. Nothing to do.'
+        : st.flashChecking ? 'Checking what was written before. What is still in place is not sent a second time. This can take a few minutes.'
         : (k && k.restart ? 'What was written before could not be relied on, so this install is starting again from the beginning.'
           : (k && k.bytes ? 'Carrying on from where it stopped: ' + size(k.bytes) + ' was already written and is still in place.' : ''));
       setText(installUi.line, line);
@@ -1265,8 +1332,10 @@
       // be told it is a re-flash) does not use it up.
       var fromStart = st.fromStart;
       st.stalled = false;
+      st.flashChecking = false;
       st.flashKept = null;
       st.joinError = null;
+      st.retryReflash = false;
       stopCall();
       setBusy('flash');
       go('flash', 'running');
@@ -1282,8 +1351,11 @@
             more = more || {};
             if (status === 'stalled') st.stalled = true;
             else if (status === 'recovered') { st.stalled = false; st.flashRecovered++; }
-            else if (status === 'kept') st.flashKept = { bytes: more.bytes || 0 };
-            else if (status === 'restarting') st.flashKept = { restart: true };
+            // On a try that carries on, the engine reads back what the
+            // earlier one wrote. That can take minutes, with the bar moving.
+            else if (status === 'checking') st.flashChecking = true;
+            else if (status === 'kept') { st.flashChecking = false; st.flashKept = { bytes: more.bytes || 0 }; }
+            else if (status === 'restarting') { st.flashChecking = false; st.flashKept = { restart: true }; }
             paintInstall();
           },
           onProgress: function (g) {
@@ -1377,10 +1449,18 @@
         var onlyMatching = sawMatching && !sawWriting;
         st.wrote = already || (err && err.wrote === true ? true : !((err && err.wrote === false) || onlyMatching));
         st.stalled = false;
+        st.flashChecking = false;
         if (st.wrote && st.backup) st.backup.tried = true;
-        var replug = st.wrote || mustReplug;
-        // Nothing was written and the Car Thing is still there: try again from here.
-        if (!replug && st.device) { go('flash', 'ready', code, message); return; }
+        // A try that wrote nothing itself (a file missing on the hub, say)
+        // leaves things as they were: with the engine not asking for a
+        // replug, the Car Thing is still there to try again on, even if an
+        // earlier try left it part-written.
+        var replug = (st.wrote && sawWriting) || mustReplug;
+        if (!replug && st.device) {
+          st.retryReflash = reflash;   // the same kind of try again
+          go('flash', 'ready', code, message);
+          return;
+        }
         forgetDevice();
         // The link stopped and the engine could not rouse it. What was
         // written is in place, and the install carries on from there once
@@ -1539,7 +1619,8 @@
         body.push(plugSteps('Unplug the Car Thing if it is plugged in.'));
         body.push(darkRule());
         if (st.plugs > 0) body.push(bandTip());
-        var next = function () { st.plugs++; st.join = ''; st.picks = 0; go('connect', 'ready'); };
+        // On Windows, the first time on this computer, the driver comes first.
+        var next = function () { st.plugs++; leaveJoin(); go('connect', onWindows() && !driverDone() ? 'driver' : 'ready'); };
         return {
           title: 'Put the Car Thing in USB mode',
           body: body,
@@ -1552,8 +1633,35 @@
 
       connect: function () {
         var body = [], key = 'connect';
-        var toUsb = button('Back to USB mode', function () { st.join = ''; st.picks = 0; go('usb'); });
+        var toUsb = button('Back to USB mode', function () { leaveJoin(); go('usb'); });
         var choose = button('Find my Car Thing', connect, 'main');
+        var win = onWindows();
+        // Leaving for the driver steps ends any try at connecting that is
+        // under way: its answer, when it comes, is not acted on.
+        var toDriver = function () { leaveJoin(); go('connect', 'driver'); };
+        // Windows only: the WinUSB driver, set once with Zadig.
+        if (st.phase === 'driver') {
+          var onward = function () { markDriver(); st.plugs++; go('connect', 'ready'); };
+          return {
+            title: 'First time on this computer: give Windows a driver for it',
+            body: [
+              para('Windows does not let a browser open the Car Thing until a small driver called WinUSB is set for it. It is done once on each Windows computer, with a free tool called Zadig. Macs, Chromebooks and Linux computers do not need this.'),
+              steps([
+                'Leave the Car Thing plugged in as it is now: in USB mode, with its screen dark.',
+                ['Get Zadig from its own site and run it. There is nothing to install. Windows asks whether to let it make changes: say yes.', address('https://zadig.akeo.ie')],
+                ['In Zadig\u2019s list of devices, pick the Car Thing. It is usually called ', strong('GX-CHIP'), '. If the list is empty, open Zadig\u2019s Options menu and tick List All Devices. If you are not sure which one it is, it is the one whose USB ID reads ', strong('1B8E C003'), '.'],
+                ['Check that the driver it is about to set is ', strong('WinUSB'), ', then press Install Driver (the button may say Replace Driver) and wait for it to finish. It can take a minute.'],
+                'Unplug the Car Thing and plug it back in, holding buttons 1 and 4 before the cable goes in, as before. The screen stays dark.'
+              ]),
+              notice('In Zadig, change only the Car Thing. Setting this driver on anything else, such as a keyboard or a mouse, can stop that device working.', 'warn'),
+              para('The one driver covers both of the ways the Car Thing shows up while Homie works on it, so this is never needed again on this computer.', 'hw-quiet')
+            ],
+            actions: [button('The driver is set and it is plugged back in. Next', onward, 'main'),
+              button('This computer already has it', function () { markDriver(); go('connect', 'ready'); }),
+              toUsb],
+            guide: 'driver'
+          };
+        }
         if (st.phase === 'wrong' && st.reason === 'normal') {
           body.push(notice('That Car Thing is switched on normally, not in USB mode. Unplug it, hold buttons 1 and 4, and plug it in again.', 'bad'));
           return { title: 'Not in USB mode yet', body: body, actions: [button('Back to USB mode', function () { go('usb'); }, 'main')], guide: 'wrongMode' };
@@ -1567,6 +1675,16 @@
           if (st.reason === 'cancelled') {
             body.push(notice('Nothing was chosen, so nothing happened.'));
             key = 'notChosen';
+          } else if (st.reason === 'busy' && win && !/in the middle of/i.test(st.detail)) {
+            // "Busy" is also what a browser reports when it could not open
+            // the device at all, and on Windows that is usually the driver.
+            body.push(notice('The browser found the Car Thing and could not open it. On Windows the usual reason is that the WinUSB driver has not been set for it on this computer yet. Another tab or program that is using the Car Thing does the same.', 'bad'));
+            return {
+              title: 'Windows would not let the browser open it',
+              body: body,
+              actions: [button('Show me the driver steps', toDriver, 'main'), button('Back to USB mode', function () { go('usb'); })],
+              guide: 'driverNeeded'
+            };
           } else if (st.reason === 'busy') {
             body.push(notice('Something else is using the Car Thing. Close any other tab or program that talks to it, then unplug it and put it in USB mode again.', 'bad'));
             return { title: 'The Car Thing is busy', body: body, actions: [button('Back to USB mode', function () { go('usb'); }, 'main')], guide: 'inUse' };
@@ -1587,10 +1705,18 @@
         body.push(join.list);
         body.push(join.status);
         body.push(para('If the browser\u2019s list is empty, the Car Thing is not in USB mode, or the cable cannot carry data. Go back a step and try again.', 'hw-quiet'));
+        var acts = [join.button, toUsb];
+        if (win) {
+          body.push(para('On Windows: if the Car Thing is not in the list, or it is there and cannot be opened, the driver is the usual reason.', 'hw-quiet'));
+          var driverBtn = button('Windows driver steps', toDriver);
+          acts.push(driverBtn);
+          joinUi.others = [driverBtn];
+          paintJoin();
+        }
         return {
           title: 'Find the Car Thing',
           body: body,
-          actions: [join.button, toUsb],
+          actions: acts,
           guide: st.join === 'again' ? 'again' : (st.join === 'restarting' ? 'restarting' : (st.join ? 'choosing' : key))
         };
       },
@@ -1608,7 +1734,7 @@
               progressBar(),
               copyStatus(),
               darkScreen(),
-              para('Saving to ' + st.where + '. Leave this window open and on screen, and keep the computer awake, until this page says the copy is complete. A window that is hidden can run much slower.', 'hw-quiet')
+              para('Saving to ' + st.where + '. Leave this tab open and in front until this page says the copy is complete. Behind another tab or window it can run much slower, and the computer may go to sleep.', 'hw-quiet')
             ],
             actions: [stop], guide: st.stalled ? 'backupStall' : (st.careful ? 'backupCareful' : 'backingUp')
           };
@@ -1668,7 +1794,7 @@
           if (lost && chimeTimer && !st.quiet) {
             acts.push(button('Stop the sound', function () { st.quiet = true; clearInterval(chimeTimer); chimeTimer = null; render(); }));
           }
-          acts.push(button('Start a new copy instead', function () { stopCall(); forgetCopy(); st.join = ''; go('usb'); }));
+          acts.push(button('Start a new copy instead', function () { stopCall(); forgetCopy(); leaveJoin(); go('usb'); }));
           return {
             call: lost ? 'PLUG THE CAR THING BACK IN' : '',
             title: lost ? 'Plug the Car Thing back in' : (reload ? 'Carry on with the backup you started' : 'Plug in the Car Thing the copy was started from'),
@@ -1748,6 +1874,9 @@
           para('On most Car Things that takes 7 to 10 minutes. If the connection hiccups, Homie switches to a slower, careful way and carries on. A Car Thing whose connection will not stay up can take 40 minutes and may need plugging in again part-way. Homie keeps what it has already copied each time.'),
           para('You choose a folder once, such as Documents, and Homie makes a new folder inside it for this Car Thing.'),
           para('The browser may ask to show notifications. Say yes and Homie can call you back if the Car Thing needs you, and tell you when the copy is done.', 'hw-quiet')];
+        // A browser on Windows cannot reset a USB device, which is the
+        // engine's stronger way of rousing one that has stopped.
+        if (onWindows()) first.splice(2, 0, para('On Windows a connection that stops usually cannot be got back without you, so expect to be asked to plug the Car Thing in again each time it happens.'));
         if (st.reason === 'no-backup') first.unshift(notice('Homie has no complete copy of this Car Thing to go on, so it needs one before installing.', 'warn'));
         else if (st.reason === 'no-folder') first.unshift(notice('No folder was chosen. Nothing has happened yet.'));
         else if (st.reason === 'refused') first.unshift(notice('The copy could not be made' + (st.detail ? ': ' + st.detail : '.') + ' Nothing has been changed on the Car Thing.', 'bad'));
@@ -1777,7 +1906,7 @@
               progressBar(),
               installStatus(),
               darkScreen(),
-              para('Leave this window open and on screen, and keep the computer awake, until this page says the install has finished.', 'hw-quiet')
+              para('Leave this tab open and in front until this page says the install has finished. Behind another tab or window the computer may go to sleep.', 'hw-quiet')
             ],
             actions: [], guide: st.stalled ? 'flashStall' : 'flashing'
           };
@@ -1942,16 +2071,19 @@
         ready.push(notice('Once it starts: do not unplug the cable, do not close this tab, and do not let the computer go to sleep until it says it has finished.', 'warn'));
         // The last try did not start, and nothing was written.
         if (st.phase === 'ready' && st.reason) {
-          ready.unshift(notice('The install could not start' + (st.detail ? ': ' + st.detail : '.') + ' Nothing was written to the Car Thing.', 'bad'));
+          ready.unshift(notice(st.wrote
+            ? 'The install could not carry on' + (st.detail ? ': ' + st.detail : '.') + ' Nothing more was written. The Car Thing is still part-written from before, so it will not start up until an install has finished.'
+            : 'The install could not start' + (st.detail ? ': ' + st.detail : '.') + ' Nothing was written to the Car Thing.', 'bad'));
         }
+        var retry = st.phase === 'ready' && !!st.reason && st.retryReflash === true;
         return {
           title: 'Install Homie on this Car Thing',
           body: ready,
           // After a copy that needed replugging, sorting the cable out is the
           // thing to do first; installing anyway is still there.
-          actions: shaky
+          actions: shaky && !retry
             ? [button('Change the cable or socket first', function () { backToUsb('cable'); }, 'main'), button('Install with this cable anyway', function () { flash(); })]
-            : [button('Install Homie', function () { flash(); }, 'main')],
+            : [button(retry ? 'Carry on with the install' : 'Install Homie', function () { flash(retry); }, 'main')],
           guide: st.phase === 'ready' && st.reason ? 'flashNotStarted' : (shaky ? 'flashShaky' : (!st.session ? 'flashCheck' : (st.phase === 'found' ? 'found' : 'flash')))
         };
       },
@@ -2109,11 +2241,11 @@
       else { guideKey = ''; render(); }
       // A copy that was under way when this page was last loaded.
       var asked = st;
-      if (!st.resume && !st.backup && !st.restore) {
+      if (flasher && !st.resume && !st.backup && !st.restore) {
         memory.load().then(function (rec) {
           if (!rec || st !== asked || st.resume || st.backup || st.restore || st.busy) return;
           // A finished copy can only be picked up by an engine that can read it again.
-          if ((rec.kind === 'ready' || rec.kind === 'install') && typeof flasher.checkBackup !== 'function') return;
+          if ((rec.kind === 'ready' || rec.kind === 'install') && (!flasher || typeof flasher.checkBackup !== 'function')) return;
           st.unfinished = rec;
           if (isOpen && st.step === 'need') render();
         });
@@ -2145,6 +2277,7 @@
       destroy: function () {
         if (st.busy) setBusy('');
         forgetDevice();
+        st = fresh();   // a job that ends now has no screen to report to
         stopCall();
         holdTitle('');
         try { if (audio && audio.close) audio.close(); } catch (e) { /* already closed */ }

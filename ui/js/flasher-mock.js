@@ -4,8 +4,10 @@
  * device and writes no file: it only waits, counts and reports.
  *
  * The real engine is js/flasher.js and this has the same shape. This file
- * installs itself as Homie.flasher only when there is no real engine loaded
- * before it, or when the address asks for it (?flasher=mock).
+ * installs itself as Homie.flasher only when the address asks for it
+ * (?flasher=mock, or any settings: ?flasher=pace:quick). It never steps in
+ * just because the real engine is missing: somebody adding a real Car Thing
+ * must not be walked through a rehearsal by mistake.
  *
  * The shape both have (js/flasher.js has the full account, and more calls
  * than the flow uses):
@@ -81,11 +83,11 @@
  *                               true, and the next call (reflash: true, the
  *                               unit being part-written by then) carries on
  *                               from where it stopped, even after the page
- *                               was reloaded: onStatus hears 'checking'
- *                               (progress step 0, "Checking what was written
- *                               before"), then 'kept' { step, bytes } or
- *                               'restarting'. resume: false writes it all
- *                               again
+ *                               was reloaded: onStatus hears 'checking' as it
+ *                               starts reading back what was written (the
+ *                               ordinary progress moves meanwhile), then
+ *                               'kept' { bytes } or 'restarting'. resume:
+ *                               false writes it all again
  *   .disconnect(device)         lets go of the device
  *
  * Failures reject with an Error whose code is 'cancelled', 'lost', 'busy',
@@ -133,8 +135,10 @@
  *   flash     'ok' | 'stall' (the link stops, the engine rouses it and goes
  *             on) | 'lost' (the link stops and will not be roused: plug it
  *             in again, and the install carries on) | 'verify' | 'refused'
- *             (it will not start, and says that nothing was written: wrote
- *             is false)
+ *             (it will not start: wrote is false, or true when an earlier
+ *             install had left this Car Thing part-written)
+ *   os        'this' | 'windows' | 'other': which computer the flow should
+ *             take this to be, for its Windows driver step
  *   pace      'quick' (a few seconds each) | 'demo' (under a minute each) |
  *             'real' (about eight minutes to back up, eleven to install)
  *   failAt    how far through a run that fails gets, 0 to 1
@@ -181,7 +185,9 @@
       ['verify', 'fails its check'], ['busy', 'something else is using it']],
     flash: [['ok', 'works'], ['stall', 'the link hiccups and recovers'], ['lost', 'the link stops: plug it in again'],
       ['verify', 'fails its check'], ['refused', 'will not start']],
-    pace: [['quick', 'a few seconds'], ['demo', 'under a minute'], ['real', 'as slow as the real thing']]
+    pace: [['quick', 'a few seconds'], ['demo', 'under a minute'], ['real', 'as slow as the real thing']],
+    // Not the engine's business: the flow asks, to show or leave out the Windows driver step.
+    os: [['this', 'whatever this is'], ['windows', 'Windows'], ['other', 'not Windows']]
   };
   var WORKING = { connect: 'burn', backup: 'ok', flash: 'ok' };
 
@@ -220,7 +226,7 @@
   H.createMockFlasher = function (initial) {
     var set = Object.assign({
       support: 'ok', connect: 'burn', backup: 'ok', flash: 'ok',
-      pace: 'demo', failAt: 0.45, sticky: false, twice: true, name: 'GX-CHIP'
+      pace: 'demo', failAt: 0.45, sticky: false, twice: true, name: 'GX-CHIP', os: 'this'
     }, initial || {});
     var desk = readDesk();
     var units = desk && desk.units && desk.units.length ? desk.units : [{ unit: 'pretend-unit-0001', state: 'stock', boots: 0 }];   // the pretend desk
@@ -403,11 +409,19 @@
           var stops = outcome === 'stall' || outcome === 'lost';
           var stallAt = stops ? from + (total - from) * Math.max(0.02, Math.min(0.98, Number(set.failAt) || 0.45)) : Infinity;
           var stalledUntil = 0;
+          // The parts kept from an earlier try are compared with the Car
+          // Thing first, reported as phase 'check' with nothing done.
+          var compareMs = kept ? pace().stall : 0, began = Date.now();
           var timer = setInterval(function () {
             if (o.signal && o.signal.aborted) {
               stop();
               gone();   // the device keeps sending: only replugging clears it
               reject(fail('cancelled', 'Stopped.', { replug: true }));
+              return;
+            }
+            if (compareMs && Date.now() - began < compareMs) {
+              var c = Math.min(kept - 1, Math.floor((Date.now() - began) / compareMs * kept));
+              if (o.onProgress) o.onProgress({ part: c + 1, parts: sizes.length, done: 0, total: total, name: 'part-' + (c + 1), partDone: 0, partTotal: sizes[c], phase: 'check' });
               return;
             }
             if (stalledUntil) {
@@ -497,7 +511,8 @@
         var unit = onCable;
         var outcome = take('flash');
         if (outcome === 'refused') {
-          return Promise.reject(fail('installer', 'A file the hub should hand out is missing.', { wrote: false }));
+          // Nothing was written by this try; an earlier one may have left it part-way.
+          return Promise.reject(fail('installer', 'A file the hub should hand out is missing.', { wrote: unit.state === 'partial' }));
         }
         // A step with nothing to send still takes a moment.
         var sizes = STEPS.map(function (s) { return Math.max(4, s.mb) * MB; });
@@ -534,12 +549,16 @@
           var from = Promise.resolve(0);
           if (o.resume !== false && memo && unit.state === 'partial') {
             var had = memo.unit === unit.unit && memo.done > 0 ? memo.done : 0;
-            var sample = 64 * MB;
             say('checking', {});
-            from = run(0, sample, pace().match / 2, false, function (done) {
-              tell({ step: 0, steps: STEPS.length, label: 'Checking what was written before', done: 0, total: total, stepDone: done, stepTotal: sample });
+            // It reads back what it wrote, chunk by chunk, with the ordinary
+            // progress moving, and then says what it found in place.
+            from = run(0, had || 16 * MB, pace().match / 2, false, function (done) {
+              if (!had) return;
+              var w = at(done);
+              tell({ step: w.step + 1, steps: STEPS.length, label: STEPS[w.step].label,
+                done: done, total: total, stepDone: done - w.upTo, stepTotal: sizes[w.step] });
             }).then(function () {
-              if (had) say('kept', { step: at(had).step + 1, bytes: had }); else say('restarting', {});
+              if (had) say('kept', { bytes: had }); else say('restarting', {});
               return had;
             });
           }
@@ -620,5 +639,5 @@
     return out;
   }
 
-  if (!H.flasher || /[?&]flasher=/.test(location.search)) H.flasher = H.createMockFlasher(fromAddress());
+  if (/[?&]flasher=/.test(location.search)) H.flasher = H.createMockFlasher(fromAddress());
 })(window.Homie = window.Homie || {});
