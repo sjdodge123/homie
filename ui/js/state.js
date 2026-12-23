@@ -20,9 +20,20 @@
  *   zone         the speaker this screen is tuned in to, { id, name, kind },
  *                or null before it has tuned in.
  *   zones        every speaker on offer:
- *                  { id, name, kind, playback, title, listeners }
+ *                  { id, name, kind, playback, title, listeners, elsewhere }
  *                title is what is playing there; listeners is how many
- *                screens are tuned in.
+ *                screens are tuned in. elsewhere is null, or
+ *                { app, playback, title } while the speaker is busy with
+ *                music Homie did not start (see elsewhere below); playback
+ *                and title then still describe Homie's own queue there.
+ *   displays     screens the board can be shown on, [] on a hub that does
+ *                not cast:
+ *                  { id, name, model, kind, showing, problem }
+ *                showing is { zone, url } while the board is up there (zone
+ *                is the speaker's id, or null), else null. problem is a
+ *                sentence when the hub has given up on a screen that keeps
+ *                closing the board, else ''. hub.showBoard and hub.stopBoard
+ *                put it up and take it down (see mock-hub.js).
  *
  *   Everything below describes the tuned-in speaker.
  *
@@ -56,6 +67,22 @@
  *                themselves (H.livePosition), so the hub does not have to
  *                send an update every second. Homie's dance is phased from
  *                the same two numbers, so every screen dances in step.
+ *   elsewhere    null, or what the speaker is playing that Homie did not
+ *                start: somebody cast to it from another app, or asked the
+ *                speaker itself.
+ *                  { app, appId, kind, playback, track, position,
+ *                    positionAt, can, via }
+ *                app is a name to show ('Spotify'); kind is 'app', 'input'
+ *                (a socket on the device) or 'source'; playback is 'playing'
+ *                or 'paused'; track is shaped like any other, or null when
+ *                the app does not say; can is { pause, skip }; via is a
+ *                group's id when the speaker is only following that group.
+ *                Nothing is controlled through it. While it is set,
+ *                playback, track and queue still describe Homie's own queue,
+ *                which is not what is being heard. Starting anything from
+ *                Homie takes the speaker over, and the other app cannot be
+ *                handed it back: a screen asks before it does that
+ *                (elsewhere.js).
  *   starting     { title, by, at } while something has been asked for and
  *                has not begun yet, else null. A speaker can take several
  *                seconds to wake, and in that time playback and track still
@@ -136,6 +163,12 @@
     unanswered: 'No answer yet. It may still be added, so check up next before trying again.',
     busy: 'Hang on. That one is being added.'
   };
+  /* The same for putting the board on a screen. */
+  H.BOARD_LINES = {
+    unanswered: 'No answer from the hub. Look at the screen before trying again.',
+    lost: "That didn't go through. Try again.",
+    busy: 'Hang on. Homie is still working on that screen.'
+  };
 
   H.emptyState = function () {
     return {
@@ -143,6 +176,8 @@
       me: { id: '', name: null, label: '' },
       zone: null,
       zones: [],
+      displays: [],
+      elsewhere: null,
       playback: 'stopped',
       track: null,
       position: 0,

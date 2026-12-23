@@ -403,6 +403,111 @@ and both show the speaker's name. A phone is also offered its own speaker.
 The mock has four invented speakers: Downstairs, Kitchen, Playground and This
 phone.
 
+### A speaker another app is using
+
+Somebody casts to a speaker from another app, or asks the speaker itself for
+a song. The hub says so (`state.elsewhere` for the speaker a screen is tuned
+in to, and `elsewhere` on each entry in `state.zones`) and controls nothing
+through it. What the hub does do decides what the pages say:
+
+- **Tuning in changes nothing on the speaker.** So a busy speaker is still
+  offered. Its row says what has it, in gold, where the others say "Playing
+  ..." or "Quiet": "Spotify is playing here: the song". The panel's button
+  for that row says "Look" in place of "Tune in", and the phone and the
+  desktop add a line saying a busy speaker keeps playing when you tune in.
+- **Starting anything from Homie takes the speaker over**, and the other app
+  cannot be handed it back. The pages say so and then do what they are
+  asked: nobody is asked twice. Once tuned in, a card takes the place of now
+  playing: what is playing ("Spotify is playing on Kitchen", the song if the
+  app names it), "Homie did not start it. Press play and Homie takes over",
+  and one gold button, "Play from Homie instead", with what that costs
+  written under it ("That stops Spotify on this speaker, and Homie cannot
+  hand it back").
+- **Play takes over, by any route:** the gold button, space on the desktop,
+  the knob on the panel. The button reads "Starting..." until Homie's music
+  begins, and then the card is gone. A pick or a song from up next does the
+  same.
+- **Adding a song works as it always does**, which is the hub's rule and not
+  a page's: on a speaker whose Homie queue is empty the song is played at
+  once, which takes over; on one whose Homie queue is only paused it joins
+  that queue and waits for play.
+- **With nothing of Homie's to carry on with** (no paused song and nothing
+  queued), play on the desktop or the panel puts the card aside and shows
+  the picks under a gold strip, "Spotify is still on Kitchen. Pressing play,
+  or starting anything else here, stops it", with a way back to the card.
+  Left alone for a minute and a half, the card comes back by itself.
+
+On the panel the hint under the card reads "Turn for volume, press to play
+from Homie", and "Other speakers" is a touch button beside the gold one.
+
+Homie sits it out until then: he swings his feet while the other music plays
+and twiddles his thumbs while it is paused (`idle/swing-feet` and
+`idle/twiddle-thumbs` from the animation library, plain `idle` on a page that
+has not loaded it), and says "Spotify has this speaker. Press play and Homie
+takes over." (On the board, which has nothing to press: "Homie is sitting
+this one out.") If another app takes the speaker while a screen is already
+tuned in, he looks puzzled and says so; when it lets go, he says the speaker
+is free. Up next is still shown, marked as Homie's own list and not what is
+playing.
+
+The shared words are in `js/elsewhere.js`
+(`H.elsewhere`, `H.createTakeover`); each page draws its own card. The board
+is not changed: it still shows Homie's own paused song for such a speaker,
+with Homie's line beside it.
+
+### The board on a screen
+
+`state.displays` lists the televisions and smart displays the hub can put the
+board (`board.html`) on; it is empty on a hub that does not cast, and then
+nothing below is shown. `hub.showBoard(displayId, zoneId, done)` and
+`hub.stopBoard(displayId, done)` put it up and take it down. Both are slow
+(a real screen took about seven seconds), and the hub never takes a screen
+over: one that is busy with another app is refused with a sentence to show.
+
+- **Desktop:** "Screens" at the top right, with a count when the board is up
+  somewhere. It opens a list that closes with Esc.
+- **Phone:** "Screens" in the header opens a sheet under Homie.
+
+Each screen has one line and one button. Free: its model, "Show the board".
+Asked for: "Putting the board up. About 6 seconds to go...", counting down,
+then "Still waiting for the screen. It is taking longer than usual..." after
+fourteen seconds; the button reads "Putting it up" and a second press only
+makes Homie say to hang on. Up: "Showing the board for Downstairs" and "Take
+it off", plus "Follow Kitchen" when it is showing another speaker than the
+one this page is tuned in to. Refused or failed: the hub's own sentence in
+red under that screen's name for thirty seconds ("Kitchen display is busy
+with a film app."), and from Homie. A hub that never answers gives up after
+45 seconds with "No answer from the hub. Look at the screen before trying
+again." A screen the hub has given up on shows the hub's reason ("This
+screen keeps closing the board."). The board follows the speaker the page is
+tuned in to, so an untuned page is told to tune in first.
+
+Homie hangs a picture while the board goes up and carries a box off while it
+comes down (`idle/hang-picture`, `idle/carry-box`; `think` without the
+library), gives a thumbs up when it is up, waves it goodbye when it is off,
+and shrugs with the hub's sentence when it did not work. That is
+`homie.work()` and the `boardUp`, `boardDown` and `boardNo` rows of
+`REACTIONS`; the request itself is followed in `js/screens.js`.
+
+**Not on the Car Thing panel, on purpose.** Putting the board on a television
+is something the person setting up the room does once, standing where they
+can see that television, and they have a phone in their pocket. The panel is
+the shared control that anybody walks up to: its four buttons and the knob
+are all spoken for, a list of televisions would be a third list for the knob
+to scroll, and a slip there would light a screen in another room with no way
+to see that it had. So the panel shows busy speakers and leaves screens to
+the phone and the desktop.
+
+To try both without a house: `/fake/elsewhere?zone=kitchen` makes that
+speaker busy (`app=`, `title=`, `title=none`, `playback=paused`,
+`via=downstairs`; `playback=off` frees it). `/fake/display?id=tv&busy=a%20film`
+makes a screen busy, `drop=1` has it close the board by itself, `problem=1`
+is the hub giving up on it; `/fake/set?cast=fail`, `cast=silent`, `cast=off`
+(a hub that does not cast) and `castMs=7000` set how showing goes. The same
+is in the pages' own mock as `house.elsewhere()`, `house.display()` and
+`house.casting()` (`js/mock-hub.js`), where three invented screens are on
+offer.
+
 ### The desktop page
 
 `desktop.html` (`js/desktop.js`, styles under "Desktop" in `css/homie.css`,
@@ -484,18 +589,25 @@ mode and a new copy. Each copy goes in a new folder, `car-thing-backup-<date
 and time>`, inside the folder the person picks, so two Car Things never share
 one.
 
-**A copy counts only for the Car Thing it was read from.** While that device
-stays connected, its copy is what the install relies on. Once it has gone
-(an install that stopped, the flow closed and opened again), whatever is
-connected next is copied again before anything is installed on it, unless the
-engine positively says it is the same unit: the device carries an `id`, the
-copy was made from a device with an `id`, and the two are equal. "Cannot
-tell" is treated as "not the same". The real engine's device has no `id`
-today, so with it every reconnect means another copy. The earlier copy is not
-forgotten: the screens name its folder and say to keep it, and after an
-install that stopped they say why (if this is the same Car Thing, the earlier
-copy is the one of it as it was, and the new one is of a half-installed Car
-Thing and is no use for going back).
+**A copy counts only for the Car Thing it was read from,** and the flow never
+decides for itself that a copy made earlier is of the device now connected.
+The engine settles that at the install step, before it writes anything:
+
+- A copy made over the connection that is still open needs no more proof.
+- A device that was unplugged and reconnected goes to the install step, and
+  when Install is pressed the engine first reads the part of the Car Thing
+  that tells units apart (about twenty seconds) and looks for it among the
+  copies made on this page. The screen shows this as **CHECKING · DO NOT
+  UNPLUG**, "Checking this is the Car Thing that was backed up", "Nothing is
+  written until this is settled."
+- A different Car Thing, its own software still on it: nothing is written,
+  and it is sent to step 5 for its own copy.
+- A Car Thing with nothing left to match, which is what an install leaves
+  behind: "cannot tell" is "not the same", and nothing is written. Only if an
+  install had begun in this run does the flow ask the person whether this is
+  that Car Thing, and only on their yes does it install again (a re-flash).
+  The engine refuses a re-flash of a Car Thing that still has its own
+  software, whatever the person says.
 
 #### What the owner does, screen by screen
 
@@ -505,9 +617,9 @@ Written on the screens themselves, so nobody needs this file to follow them.
 | --- | --- | --- |
 | 1. What you need | To have four things ready: the Car Thing; a USB-C to USB-C data cable plugged straight into the computer (no USB-A adapter, no hub); about 4 GB free for the copy; a phone with Bluetooth tethering, or whatever Bluetooth bridge the house uses. | The list, and the promise that nothing changes until the copy is complete and checked. |
 | 2. Check this browser | Nothing: it checks by itself. | "This browser can do it", or exactly what to do instead (below). |
-| 3. USB mode | Unplug; hold buttons 1 and 4, the outer two of the four long ones on top; plug in while holding; count to three and let go. | A drawing of the Car Thing with 1 and 4 marked "hold". The screen stays dark, which is how you know it worked. |
-| 4. Connect | Press the button and pick the Car Thing in the browser's own list of USB devices (it is usually listed as GX-CHIP). Usually twice: the first pick makes the Car Thing restart into the mode that can be copied from, the browser forgets a device that restarts, and "Pick it once more" asks again. | What the engine is doing ("Waking up its USB mode…"), then "Pick it once more", then on to the next step. |
-| 5. Back up | Choose a folder, such as Documents. | The do-not-unplug screen (below) with which part it is on, out of however many the engine says there are (and when it is being checked), how much has been copied, time left, and where it is going. Then "complete and checked", with the folder to keep. |
+| 3. USB mode | Unplug; hold buttons 1 and 4, the outer two of the four long ones on top, **before** the cable goes in; plug in while holding; count to three and let go. | A drawing of the Car Thing with 1 and 4 marked "hold". The screen must stay dark; if it lights up it has started up normally, and the answer is to unplug and do it again. From the second time on, a tip: a rubber band or a clothes peg over the two buttons. |
+| 4. Connect | Press one button, **Find my Car Thing**, and pick the Car Thing in the browser's own list of USB devices (listed as GX-CHIP). The browser asks twice, and the screen says so beforehand: the first pick makes the Car Thing restart into the mode that can be copied from, and a browser forgets a device that restarts. | Three rows (first pick, it restarts, second pick) that tick off, and the same button changing its words: "Pick it in the list the browser has opened…", "It is restarting. About ten seconds…", "Pick it once more". The restart is never shown as an error. |
+| 5. Back up | Choose a folder, once, such as Documents. | How long to expect (7 to 10 minutes on most; up to 40 and perhaps a replug on one whose connection will not stay up). Then the do-not-unplug screen (below) with which part it is on, how much has been copied, time left, and a line saying how it is going. Then "complete and checked", with the folder to keep. |
 | 6. Install Homie | Press Install Homie. | The do-not-unplug screen with step n of m and the engine's name for it, one bar for the whole install, and time left. Ten minutes or more. |
 | 7. First start | First: unplug it from the computer (safe now) and give it power where it will live. Then: wait. | "Homie is installed. Now give it power", then the waiting screen: "Leave it plugged in until Homie appears", with a clock counting up and what to expect (a dark screen for a while, then "Pair this panel"). |
 | 8. Pair it | On a phone: switch on Bluetooth tethering, choose the name on the panel (it begins with Homie Panel), accept. | A drawing of the panel's own pairing screen, with Homie cupping an ear. |
@@ -552,6 +664,94 @@ little, for most of that time. That is normal." Nothing is being written by
 then, so this screen can be left: it has the close button, and "It is still
 dark" for when the wait has gone on too long.
 
+#### When the connection will not stay up
+
+Built from five copies of one real Car Thing whose USB link stalled every few
+minutes. Each stall cost a fiddly replug, one replug let it start up
+normally, the page was reloaded by accident twice, and one stall sat
+unnoticed overnight. What the flow does about each:
+
+- **A stall the engine gets over is not a failure.** Under the bar are two
+  words, **Fast** and **Careful**, and a line. "The fast part: whole sections
+  at a time." On a stall: "The connection hiccuped. Homie is trying again by
+  itself. Nothing to do." When it is back: **Careful** lights and the line
+  reads "Going more carefully now: small pieces, each checked as it is saved.
+  This part is slower. It is not stuck." The time left is worked out afresh
+  for the new pace. Homie thumps his picture back, then thinks.
+- **When hands are needed, the page says so loudly.** The engine rejects with
+  `'lost'` only when it could not rouse the Car Thing. The page then changes
+  colour (a red band, **PLUG THE CAR THING BACK IN**), plays a few notes at
+  once and every half minute for five minutes ("Stop the sound" is there),
+  changes the tab's title to "COME BACK · Homie needs you", and raises a
+  notification that stays up. Notifications are asked for when the copy
+  starts, not at the moment something goes wrong.
+- **One card, one button.** The card says what is safe ("15 of 18 parts are
+  safely copied, and 186 MB of the next one"), shows the drawing and the
+  plug-in steps again with the rubber band tip, and has one button, **It's
+  plugged back in**. That button finds the Car Thing (the same two picks,
+  "Pick it once more" on the same button) and then carries the copy on with
+  no further press, into the same folder. A wrong plug-in is answered on the
+  card: nothing picked, or "Its screen lit up: it has started up normally".
+- **The second time, say what else to try:** another USB-C to USB-C cable,
+  another socket on the computer, no hub or a different hub. The copy carries
+  on either way.
+- **The folder is remembered.** Its handle is kept in the browser's own
+  storage (IndexedDB) from the moment a copy starts until it finishes, with
+  how far it had got. It is never picked twice. After a reload, or after the
+  browser was closed, the first screen says "A copy of a Car Thing was started
+  earlier and did not finish" and offers **Carry on with the backup you
+  started**: the browser asks for the folder again on that press, and the
+  same card and button take it from there. "Leave it and start a fresh one"
+  forgets it; no file is deleted.
+- **A changed Car Thing is never settled for the person.** The engine rejects
+  with `'changed'` when the Car Thing plugged in is not the one the unfinished
+  copy was reading, or is the same one after it has started up normally.
+  Nothing was touched. The screen gives both causes in plain words and two
+  choices: **Let me plug the right one in** (the main button) and "Start
+  again with this one", with what that gives up ("cannot use the 1.6 GB
+  already copied").
+- **The trouble is counted and used.** The finished screen says "It needed
+  plugging in again twice" or "The connection hiccuped once and came back by
+  itself". The install screen then says what that means for the 3 GB about to
+  go over the same cable: Homie carries on from where it stopped, but a
+  connection like that may mean plugging it in several times, and the Car
+  Thing will not start up until an install has finished. After a copy that
+  needed a replug, the main button is **Change the cable or socket first**
+  and "Install with this cable anyway" is the other one.
+- **An install survives a stall the same way.** A hiccup the engine gets
+  over is one calm line under the bar. When it cannot, the same loud card
+  comes up, saying the Car Thing is part-written and will not start yet, that
+  nothing is lost, how much had been written, and that the install carries on
+  from where it stopped. Its one button is **The same one is plugged back
+  in**. That finds the Car Thing and goes straight on: the engine checks
+  which Car Thing it is, reads back what it wrote ("Checking what was written
+  before"), and the line under the bar then reads "Carrying on from where it
+  stopped: 1.4 GB was already written and is still in place" (or says
+  honestly that it is starting from the beginning). A second time, the card
+  says to change the cable or socket, and that it may take several more.
+- **A different Car Thing is never installed on that way.** If the one
+  plugged back in is another Car Thing with its own software on it, the
+  engine refuses, nothing is written, and it is sent for its own copy.
+- **A reload does not strand a part-written Car Thing.** A finished copy and
+  an install under way are remembered like an unfinished copy is. The first
+  screen then offers **Carry on with the install** (or "Carry on to
+  installing" when nothing had been written yet). After the Car Thing is
+  found, the engine reads the copy's folder again (`checkBackup`, shown as
+  "Checking the copy made earlier") and only then goes on. A folder that is
+  no longer whole stops there: "That folder does not hold a complete copy".
+- **Finishing is an event too.** A copy that completes, and an install that
+  completes or stops, play a few notes, and raise a notification if the
+  window is not in front.
+
+What the screens do not say: that no replug will be needed, that other tabs
+can be used meanwhile (the running screens ask for the window to stay open
+and on screen), or how many replugs an install will take on a Car Thing
+whose connection stalls.
+
+The two clicks cannot be removed. A browser forgets a USB device with no
+serial number each time it comes back, and its list of devices opens only
+from a click.
+
 #### When something does not work
 
 Every one of these has its own screen, says that nothing was changed when
@@ -566,15 +766,22 @@ that is so, and has one button for the way back.
 | The device is a Car Thing that is switched on normally | Not in USB mode: back to step 3. |
 | The device does not answer as a Car Thing in USB mode should | Says what it calls itself; back to step 3, or choose again. |
 | Something else has the device open | Close the other tab or program, replug in USB mode. |
-| The cable dropped while connecting or copying | Nothing was changed. The unfinished folder can be deleted. Back to step 3; if it happens twice, another USB-C to USB-C cable or another socket. |
+| The cable dropped while connecting | Back to step 3; if it happens twice, another USB-C to USB-C cable or another socket. |
+| The connection stopped while copying and would not come back | The plug-it-back-in card (above): what is safe, the steps, and **It's plugged back in**, which finds the Car Thing and carries on. "Start a new copy instead" is there too. |
+| The Car Thing plugged back in is another one, or has started up normally since | "This is not the Car Thing the copy was reading" (above). Nothing was touched; the person chooses. |
+| The page was reloaded, or the browser closed, during a copy | The first screen offers **Carry on with the backup you started** (above). |
 | The copy failed its check | The same: no install without a complete copy. |
 | The copy was stopped by hand | "Stop the copy" is there while it runs. Nothing was changed. Back to step 3. |
 | No folder was chosen, or the copy could not be saved there (a full disk, a folder that already holds a backup) | Stays on step 5 with the engine's own sentence, still connected, to pick another folder. |
 | The install could not start, and the engine says in so many words that nothing was written (`wrote: false`) | "Nothing was written." Stays on step 6 to try again, or goes back to step 3 when the engine says the Car Thing must be replugged. Any other failure during the install is taken as the next row. |
-| The engine says it has seen no complete copy (`no-backup`) | Back to step 5 for one. The engine keeps the rule on its side as well. |
-| The install stopped part-way (any failure during the install that the engine does not mark `wrote: false`) | The Car Thing is half-written; the copy made earlier is safe and its folder is named. Back to step 3. What happens after step 4 depends on whether the engine can tell units apart (next two rows). |
-| A Car Thing is connected after a copy was made, and the engine confirms it is the same one | Straight to step 6: no second copy. |
-| A Car Thing is connected after a copy was made, and the engine says it is a different one, or cannot tell | Step 5 again for this one, with the earlier folder named and "keep it". If an install had been tried, also: the earlier copy is the one of that Car Thing as it was. |
+| The engine says it has no copy at all on this page (`no-backup` with neither flag) | Back to step 5 for one. The engine keeps the rule on its side as well. |
+| The connection stopped during the install and would not come back (`'lost'` with writing begun) | The plug-it-back-in card for an install (above): **The same one is plugged back in** finds it and the install carries on from where it stopped. |
+| The page was reloaded, or the browser closed, with a copy finished or an install under way | The first screen offers to carry on (above); the copy's folder is read again first. |
+| The install stopped part-way for any other reason (a failed check, something else using it), unless the engine marks it `wrote: false` | The Car Thing is half-written; the copy made earlier is safe and its folder is named. Back to step 3, then step 4, then step 6, where the engine's check decides (next rows). |
+| The same Car Thing is back and the engine matches it to its copy | The check passes and the install goes ahead. No second copy. |
+| The engine cannot match it, and an install had begun in this run | "Is this the Car Thing you were just installing on?" It explains that an install, finished or not, removes what a copy is matched against, so this is expected for the Car Thing just being installed on. "It is the same one. Install again" re-flashes; "It is a different one" starts over. |
+| The engine cannot match it, and no install had begun in this run | "Homie cannot tell which Car Thing this is": nothing was written, its own software is already gone (it runs Homie already, or an install stopped at some other time), and Homie will not write to a Car Thing it cannot match to a copy. No re-flash is offered. |
+| The engine finds it is a different Car Thing with its own software on it | Nothing was written. Step 5 for this one, with the earlier folder named as the other Car Thing's and "keep it". This is the answer whether or not an install had stopped before. |
 | The screen is still dark long after the first start | "It is still dark": replug and wait, then "Install again", which goes the same way as a stopped install. |
 | It still says Pair this panel | "It still says Pair this panel": tethering on, phone close by, choose the name again. |
 
@@ -610,18 +817,21 @@ calls than the flow uses, such as `checkBackup`). What the flow calls:
 | Call | What it does |
 | --- | --- |
 | `supported()` | `{ ok, reason }`. `reason` is `'insecure'`, `'no-webusb'`, `'no-files'` or `null`. |
-| `connect({ base, onStatus })` | Opens the browser's device chooser, so it is always called from a click. Resolves to a device `{ name, mode }`, `mode` being `'burn'` (ready), `'normal'` or `'unknown'`. A Car Thing fresh into USB mode is restarted first and the call rejects with `'reconnect'`: the flow shows "Pick it once more" and calls it again from that button. `onStatus` hears `'opening'`, `'starting'`, `'restarting'`, `'ready'`. An `id` on the device, the same for the same Car Thing and different for any other, is the only thing that lets an earlier copy stand for a device that has been reconnected; without one, every reconnect is copied again. |
-| `backup(device, { folder, onProgress, signal })` | Copies the stock firmware into `folder` and checks it. Resolves to `{ parts, bytes }`. Progress is `{ part, parts, done, total, phase }`, with `done` and `total` in bytes of the whole backup and `phase` `'read'` or `'check'`. "Stop the copy" aborts `signal`. |
-| `flash(device, { base, onProgress })` | Runs the installer's steps from `base`. Progress is `{ step, steps, label, done, total, stepDone, stepTotal }`, with `done` and `total` in bytes of the whole install and `label` a few plain words, shown as they are. |
+| `connect({ base, onStatus })` | Opens the browser's device chooser, so it is always called from a click. Resolves to a device `{ name, mode }`, `mode` being `'burn'` (ready), `'normal'` or `'unknown'`. A Car Thing fresh into USB mode is restarted first and the call rejects with `'reconnect'`: the flow shows "Pick it once more" and calls it again from that button. `onStatus` hears `'opening'`, `'starting'`, `'restarting'`, `'ready'`. The device carries nothing that tells one Car Thing from another: the flow never compares devices. |
+| `backup(device, { folder, onProgress, onStatus, startOver, signal })` | Copies the stock firmware into `folder` and checks it. Resolves to `{ parts, bytes, unit, resumed, carried, chunked, recovered }`. Progress is `{ part, parts, done, total, phase, partDone, partTotal }`, with `done` and `total` in bytes of the whole backup and `phase` `'read'` or `'check'`. `onStatus(status, more)` hears `'kept'` `{ files, bytes }`, `'chunked'`, `'stalled'` and `'recovered'`, which the flow shows as the line under the bar. "Stop the copy" aborts `signal` (and the Car Thing must then be replugged). After a `'lost'`, or a reload, the flow calls it again with the folder it remembered. `'changed'` gets its own screen; `startOver: true` is sent only on the person's say-so. `'lost'` and `'changed'` carry `kept: { files, of, bytes, file }`, the engine's own note of what a later try will carry on from, and the cards show those figures. |
+| `backupProgress(folder)` | The same figures for a remembered folder before anything is connected, or `null` when nothing in it can be carried on. Called after a reload, so the card can say what is safe, or that the copy will start from the beginning. |
+| `checkBackup(folder, { onProgress })` | Reads a folder that should hold a finished backup, so the engine counts it on this page. Called only after a reload, for the folder the flow remembered. |
+| `flash(device, { base, reflash, resume, onProgress, onStatus })` | Settles which Car Thing this is (above), then runs the installer's steps from `base`. Progress is `{ step, steps, label, done, total, stepDone, stepTotal }`, with `step` 0 while it is checking, `done` and `total` in bytes of the whole install, and `label` a few plain words, shown as they are. `onStatus` hears `'stalled'`, `'recovered'`, `'checking'`, `'kept'` `{ step, bytes }` and `'restarting'`. Rejects with `'no-backup'` and `otherUnit: true` or `unmatched: true` when it will not write. `reflash: true` is sent in two cases only: after the person has answered the question above, and from the plug-it-back-in card of an install, whose button says it is the same Car Thing. `resume: false` is sent only by "Install again" after a finished install that would not start. |
 | `disconnect(device)` | Lets go of the device: after an install, after a failure, and when the flow is closed. |
 
 Failures reject with an `Error` whose `code` is `'cancelled'`, `'lost'`,
 `'busy'`, `'unsupported'`, `'verify'`, `'reconnect'`, `'no-backup'`,
-`'exists'`, `'disk'` or `'installer'`, and whose `message` is a sentence the
+`'exists'`, `'changed'`, `'disk'` or `'installer'`, and whose `message` is a sentence the
 flow shows when it has no words of its own for the code. Two flags decide
 where the flow goes next: `replug: true` (only unplugging and USB mode again
-will do: back to step 3) and `wrote: true` (an install had begun: the Car
-Thing is half-written).
+will do: back to step 3) and `wrote` (an install had begun: the Car Thing is
+half-written). A failure during the install counts as half-written unless the
+engine says `wrote: false`, or had only reported its matching step.
 
 What the flow does around those calls: `folder` is a
 `FileSystemDirectoryHandle` for a new, empty folder it made inside the one the
@@ -650,11 +860,19 @@ the bottom that choose what happens next:
 | Switch | Values |
 | --- | --- |
 | Browser check (`support`) | `ok`, `insecure`, `no-webusb`, `no-files`, `no-installer`, or `real` to look at this browser as a real engine would |
-| Choosing it (`connect`) | `burn` (a Car Thing in USB mode), `other` (a different Car Thing from last time, in USB mode), `normal`, `unknown`, `cancelled`, `busy`, `lost`. As with a real one, a Car Thing takes two picks (`twice: false` makes it one). |
-| Tells one from another (`ids`) | `no` (a device has no `id`, as the real engine today) or `yes` (each pretend Car Thing has its own) |
-| The copy (`backup`) | `ok`, `lost` (the cable drops part-way), `verify` (fails its check), `busy` |
-| The install (`flash`) | `ok`, `lost`, `verify`, `refused` (will not start, and says nothing was written) |
+| Plugged in next (`connect`) | `burn` (the same Car Thing as last time, in USB mode), `other` (a different Car Thing, never copied), `homie` (a different one that already runs Homie), `woke` (the same one, after it has started up normally), `normal`, `unknown`, `cancelled`, `busy`, `lost`. As with a real one, a Car Thing takes two picks (`twice: false` makes it one). |
+| The copy (`backup`) | `ok`, `stall` (the link stops, the engine rouses it and carries on carefully), `lost` (the link stops and has to be plugged in again; the copy carries on afterwards), `verify` (fails its check), `busy` |
+| The install (`flash`) | `ok`, `stall` (the link stops, the engine rouses it and goes on), `lost` (the link stops and has to be plugged in again; the install carries on afterwards), `verify`, `refused` (will not start, and says nothing was written) |
 | Each takes (`pace`) | `quick` (a few seconds), `demo` (under a minute), `real` (about eight minutes to copy and eleven to install) |
+
+The pretend engine keeps a pretend desk of Car Things, each with its own
+software on it, half-installed, or running Homie, and remembers which it has
+copied on this page, so the engine's check comes out as the real one's would:
+the same one matches, a different one is refused, one an install has touched
+cannot be matched. `Homie.flasher.desk()` shows the desk. The desk, how far
+an unfinished pretend copy or install got, and the flow's memory of the
+pretend folder are all kept for the tab, so reloading the page part-way
+through a copy or an install can be rehearsed too.
 
 Something set to go wrong goes wrong once and is then put back to working, so
 the way back can be walked as well (`sticky: true` keeps it failing).
@@ -671,9 +889,14 @@ Documented in full at the top of `js/state.js`. In short:
   connected: true,
   me: { id, name, label },         // this screen; name is the person, on a phone
   zone: { id, name, kind },        // the speaker tuned in to, or null
-  zones: [ { id, name, kind, playback, title, listeners } ],   // every speaker
+  zones: [ { id, name, kind, playback, title, listeners, elsewhere } ],   // every speaker
+        // elsewhere: null, or { app, playback, title } while another app has that speaker
+  displays: [ { id, name, model, kind, showing, problem } ],   // screens the board can go on; [] if the hub does not cast
+        // showing: { zone, url } while the board is up there, else null
 
   // everything below is about the tuned-in speaker
+  elsewhere: null,                 // or { app, appId, kind, playback, track, position, positionAt, can, via }:
+                                   // music on this speaker that Homie did not start
   playback: 'playing',             // 'playing' | 'paused' | 'stopped'
   track: { id, title, artist, album, source, duration, bpm, genres },   // null when stopped
         // genres: optional list of free-text strings, e.g. ['indie rock']; may be missing or empty
@@ -715,6 +938,7 @@ each has its own screen, so that lives in `panel.js`.
 | voice listening | `listen` |
 | voice thinking | `think` |
 | `starting` set (asked for, speaker still waking) | `warm`, taps his foot while his light comes on |
+| `elsewhere` set (another app has the speaker) | `idle`, sitting it out: swings his feet, or twiddles his thumbs while it is paused |
 
 ### Dance styles by genre
 

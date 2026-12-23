@@ -24,6 +24,9 @@
  *   hub.canVoice()     { ok: true }, or { ok: false, reason, short } when voice
  *                      search cannot be offered on this screen
  *   hub.setName(name)  change this screen's guest name
+ *   hub.showBoard(display, zone, done), hub.stopBoard(display, done)
+ *                      the board on a Chromecast screen (PROTOCOL.md): slow,
+ *                      answered through done as the mock's are
  *   hub.status()       connection facts, for debugging
  *   hub.close()        stop for good
  *
@@ -43,6 +46,7 @@
   var OPEN_WAIT_MS = 8000;        // no welcome in this long: try again
   var REPLY_WAIT_MS = 8000;       // give up on a command's reply
   var ADD_WAIT_MS = 25000;        // except an add: the hub answers only once the music system has taken the song
+  var BOARD_WAIT_MS = 45000;      // and the board on a screen: the hub waits for the screen itself
   var BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
   var VOL_SEND_MS = 60;           // a spinning knob sends at most one volume per this
   var VOL_HOLD_MS = 1500;         // our own volume outranks the hub's for this long
@@ -274,8 +278,46 @@
           kind: text(z.kind),
           playback: PLAYBACK[z.playback] ? z.playback : 'stopped',
           title: text(z.title),
-          listeners: Math.max(0, Math.round(num(z.listeners, 0)))
+          listeners: Math.max(0, Math.round(num(z.listeners, 0))),
+          // Busy with music Homie did not start.
+          elsewhere: z.elsewhere && typeof z.elsewhere === 'object' ? {
+            app: text(z.elsewhere.app) || 'Another app',
+            playback: z.elsewhere.playback === 'paused' ? 'paused' : 'playing',
+            title: text(z.elsewhere.title)
+          } : null
         });
+      }).filter(Boolean);
+    }
+    /* What the tuned speaker is playing that Homie did not start. */
+    function tidyElsewhere(e) {
+      if (!e || typeof e !== 'object') return null;
+      var can = e.can && typeof e.can === 'object' ? e.can : {};
+      return {
+        app: text(e.app) || 'Another app',
+        appId: text(e.appId),
+        kind: e.kind === 'input' || e.kind === 'source' ? e.kind : 'app',
+        playback: e.playback === 'paused' ? 'paused' : 'playing',
+        track: tidyTrack(e.track),
+        position: Math.max(0, num(e.position, 0)),
+        positionAt: isFinite(e.positionAt) && e.positionAt ? toLocal(e.positionAt) : Date.now(),
+        can: { pause: can.pause === true, skip: can.skip === true },
+        via: e.via != null && e.via !== '' ? String(e.via) : null
+      };
+    }
+    /* Screens the board can be shown on. */
+    function tidyDisplays(list) {
+      if (!Array.isArray(list)) return [];
+      return list.map(function (d) {
+        if (!d || d.id == null) return null;
+        var on = d.showing && typeof d.showing === 'object' ? d.showing : null;
+        return {
+          id: String(d.id),
+          name: text(d.name) || 'A screen',
+          model: text(d.model),
+          kind: text(d.kind),
+          showing: on ? { zone: on.zone != null && on.zone !== '' ? String(on.zone) : null, url: text(on.url) } : null,
+          problem: text(d.problem)
+        };
       }).filter(Boolean);
     }
     function tidyPicks(list) {
@@ -322,6 +364,8 @@
         me: { id: me.id != null ? String(me.id) : hub.id, name: me.name ? text(me.name) : null, label: text(me.label) || label },
         zone: zone,
         zones: tidyZones(raw.zones),
+        displays: tidyDisplays(raw.displays),
+        elsewhere: zone ? tidyElsewhere(raw.elsewhere) : null,
         playback: playback,
         track: track,
         position: Math.max(0, num(raw.position, 0)),
@@ -692,6 +736,22 @@
     }
     function onVisible() { if (!document.hidden) nudgeRetry(); }
 
+    /* showBoard and stopBoard: the hub answers when the screen has. */
+    function askBoard(cmdName, args, done) {
+      return cmd(cmdName, args, function (reply) {
+        if (!done) return;
+        if (reply.ok) {
+          done(Object.assign({}, reply.result && typeof reply.result === 'object' ? reply.result : {}, { ok: true }));
+          return;
+        }
+        var unanswered = reply.why === 'timeout';
+        done({
+          ok: false, unanswered: unanswered,
+          text: reply.error ? text(reply.error) : (unanswered ? H.BOARD_LINES.unanswered : H.BOARD_LINES.lost)
+        });
+      }, BOARD_WAIT_MS);
+    }
+
     function notify(message, noticeKind) {
       notices.slice().forEach(function (fn) {
         try { fn({ text: message, kind: noticeKind || 'refused' }); } catch (e) { /* keep going */ }
@@ -821,6 +881,15 @@
         if (!found) return null;
         return askAdd(found.title, 'voicePick', { index: index }, done);
       },
+
+      /* The board on a Chromecast screen. Both are slow; done(result) hears
+         how it went, in the shape the mock uses (see the top of mock-hub.js). */
+      showBoard: function (display, zoneId, done) {
+        var args = { display: String(display) };
+        if (zoneId) args.zone = String(zoneId);
+        return askBoard('showBoard', args, done);
+      },
+      stopBoard: function (display, done) { return askBoard('stopBoard', { display: String(display) }, done); },
 
       /* ---- Beyond the mock's shape ------------------------------------ */
       onNotice: function (fn) {

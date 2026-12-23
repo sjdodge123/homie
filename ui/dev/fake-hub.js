@@ -67,6 +67,29 @@
  *                                    reply
  *   /fake/set?add=silent             adds are never answered and never arrive
  *   /fake/set?add=ok                 back to adding properly
+ *   /fake/elsewhere?zone=kitchen     that speaker is busy with music Homie did
+ *                                    not start (PROTOCOL.md, "Music that Homie
+ *                                    did not start"). Optional: app=Spotify,
+ *                                    title=, artist=, playback=paused,
+ *                                    kind=input, via=downstairs (it only
+ *                                    follows that group); title=none for an
+ *                                    app that does not say what it plays
+ *   /fake/elsewhere?zone=kitchen&playback=off
+ *                                    and free again
+ *   /fake/set?cast=off               this hub does not cast: state.displays is
+ *                                    empty (PROTOCOL.md, "The board on a
+ *                                    Chromecast screen")
+ *   /fake/set?cast=fail              screens will not open the board
+ *   /fake/set?cast=silent            showBoard and stopBoard are never answered
+ *   /fake/set?cast=ok                back to showing it properly
+ *   /fake/set?castMs=7000            how long a screen takes (7000 by default,
+ *                                    as real ones did)
+ *   /fake/display?id=tv&busy=a%20film
+ *                                    that screen is busy with another app, so
+ *                                    the hub refuses it (busy= to free it)
+ *   /fake/display?id=tv&drop=1       the screen closes the board by itself
+ *   /fake/display?id=tv&problem=1    the hub has given up on a screen that
+ *                                    keeps closing the board (problem=0 clears)
  *   /fake/drop                       cut every connection (screens reconnect)
  *   /fake/down?ms=8000               cut them and refuse new ones for a while
  *   /fake/guest?do=add&name=Priya&zone=downstairs
@@ -92,7 +115,7 @@ var PORT = Number(arg('port', 8378));
 var HOST = arg('host', '127.0.0.1');
 var SKEW = Number(arg('skew', 400 * 86400000 + 4321));
 
-var opt = { messy: true, voice: 'stt', voiceOwner: false, errorMs: 500, picks: true, queue: 'all', zones: 16, latency: 0, volLag: 0, sttMs: 1500, hear: '', startMs: 3000, start: 'ok', stallMs: 25000, addMs: 2000, addedMs: 1000, add: 'ok', addQid: true };
+var opt = { messy: true, voice: 'stt', voiceOwner: false, errorMs: 500, picks: true, queue: 'all', zones: 16, latency: 0, volLag: 0, sttMs: 1500, hear: '', startMs: 3000, start: 'ok', stallMs: 25000, addMs: 2000, addedMs: 1000, add: 'ok', addQid: true, cast: 'ok', castMs: 7000 };
 var HEARD = ['stairwell disco', 'the cushion kings', 'slow songs for sunday', 'xylophone zebra quartz'];
 var heardAt = 0;
 var lastVoice = null;   // { bytes, type, webm, from, data } of the last recording received
@@ -113,7 +136,11 @@ function applyStartup() {
   var outcome = opt.start === 'stall' || opt.start === 'refuse' ? opt.start : 'ok';
   house.startup({ ms: Number(opt.startMs) || 0, outcome: outcome, stallMs: Number(opt.stallMs) || 25000 });
 }
+function applyCasting() {
+  house.casting({ on: opt.cast !== 'off', ms: Number(opt.castMs) || 0, outcome: opt.cast === 'fail' ? 'fail' : 'ok' });
+}
 applyStartup();
+applyCasting();
 
 /* ---- Making the data awkward --------------------------------------------- */
 var LONG = {
@@ -188,6 +215,8 @@ function dressState(s, conn) {
     var known = house.catalogue.filter(function (t) { return t.title === s.starting.title; })[0];
     o.starting = { title: known ? dressTrack(known).title : s.starting.title, by: s.starting.by, at: s.starting.at + SKEW };
   }
+  // The hub's clock here too.
+  if (s.elsewhere) o.elsewhere = Object.assign({}, s.elsewhere, { positionAt: s.elsewhere.positionAt + SKEW });
   o.track = dressTrack(s.track);
   if (opt.messy && o.track && !(LONG[s.track.id] || {}).keepGenres) o.bpm = null;
   var queue = s.queue;
@@ -423,6 +452,19 @@ function onCmd(conn, msg) {
       conn.voiceTimer = setTimeout(function () { conn.voiceError = false; push(conn); }, Number(opt.errorMs));
       break;
     case 'voicePick': hub.voicePick(Number(a.index)); break;
+    // Slow, and answered when the screen has: see PROTOCOL.md.
+    case 'showBoard':
+      if (opt.cast === 'silent') return;
+      hub.showBoard(String(a.display || ''), a.zone ? String(a.zone) : '', function (r) {
+        if (r.ok) reply(true, { name: r.name, zone: r.zone }); else reply(false, r.text);
+      });
+      return;
+    case 'stopBoard':
+      if (opt.cast === 'silent') return;
+      hub.stopBoard(String(a.display || ''), function (r) {
+        if (r.ok) reply(true, { stopped: r.stopped }); else reply(false, r.text);
+      });
+      return;
     case 'setName': hub.setGuest(a.name || null); break;
     default: reply(false, 'Homie does not know how to ' + msg.name + '.'); return;
   }
@@ -543,7 +585,7 @@ var server = http.createServer(function (req, res) {
     return;
   }
   if (p === '/fake/status') {
-    json(res, 200, { options: opt, skew: SKEW, down: Date.now() < downUntil,
+    json(res, 200, { options: opt, skew: SKEW, down: Date.now() < downUntil, displays: house.displays(),
       lastVoice: lastVoice ? { bytes: lastVoice.bytes, type: lastVoice.type, webm: lastVoice.webm, from: lastVoice.from } : null,
       screens: conns.map(function (c) {
       var s = c.hub ? c.hub.store.get() : null;
@@ -555,12 +597,32 @@ var server = http.createServer(function (req, res) {
     Object.keys(q).forEach(function (k) {
       if (!(k in opt)) return;
       if (typeof opt[k] === 'boolean') opt[k] = !(q[k] === '0' || q[k] === 'false' || q[k] === 'off');
-      else if (k === 'voice' || k === 'hear' || k === 'start' || k === 'add' || (k === 'queue' && q[k] === 'all')) opt[k] = q[k];
+      else if (k === 'voice' || k === 'hear' || k === 'start' || k === 'add' || k === 'cast' || (k === 'queue' && q[k] === 'all')) opt[k] = q[k];
       else opt[k] = Number(q[k]) || 0;
     });
     applyStartup();
+    applyCasting();
     pushAll();
     json(res, 200, opt);
+    return;
+  }
+  if (p === '/fake/elsewhere') {
+    var busyZone = q.zone || 'kitchen';
+    var made = house.elsewhere(busyZone, q.playback === 'off' ? null : {
+      app: q.app || 'Spotify', kind: q.kind, playback: q.playback, via: q.via,
+      title: q.title === 'none' ? '' : (q.title || 'Somebody Else\u2019s Favourite Song (Radio Edit)'),
+      artist: q.title === 'none' ? '' : (q.artist || 'The Uninvited'), duration: 222, position: 37
+    });
+    json(res, made ? 200 : 404, made ? { zone: busyZone, busy: q.playback !== 'off' } : { error: 'No such speaker.' });
+    return;
+  }
+  if (p === '/fake/display') {
+    var patch = {};
+    if ('busy' in q) patch.busyWith = q.busy;
+    if ('problem' in q) patch.problem = q.problem === '0' || !q.problem ? '' : (q.problem === '1' ? 'This screen keeps closing the board.' : q.problem);
+    if (q.drop) patch.showing = null;
+    var shown = house.display(q.id || 'tv', patch);
+    json(res, shown ? 200 : 404, shown || { error: 'No such screen.' });
     return;
   }
   if (p === '/fake/drop') { var n = conns.length; dropAll(); json(res, 200, { dropped: n }); return; }

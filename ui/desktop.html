@@ -32,6 +32,8 @@
 <script src="js/dance-styles.js"></script>
 <script src="js/recorder.js"></script>
 <script src="js/homie.js"></script>
+<script src="js/elsewhere.js"></script>
+<script src="js/screens.js"></script>
 <script src="js/adding.js"></script>
 <!-- Add a Car Thing: the guided flow, and the USB engine it drives. The real
      engine (js/flasher.js, Homie.flasher) goes on the line before the
@@ -71,7 +73,10 @@
     var shown = '';
     function follow(s) {
       // The song goes in the tab's title, so it can be read from another tab.
-      var song = s.track && s.playback !== 'stopped' ? String(s.track.title || '') : '';
+      // While another app has the speaker, that is what is playing.
+      var theirs = s.elsewhere;
+      var song = theirs ? (theirs.track ? String(theirs.track.title || '') : theirs.app)
+        : (s.track && s.playback !== 'stopped' ? String(s.track.title || '') : '');
       if (song.length > 60) song = song.slice(0, 59) + '\u2026';
       var title = song ? song + ' \u00b7 Homie' : 'Homie';
       if (title !== shown) { shown = title; document.title = title; }

@@ -22,6 +22,14 @@
  * Taken: over to up next, where a line at the bottom says "Adding ..." until
  * the row arrives and is marked. Refused, or no answer in time: the results
  * stay up and a line above them says what happened.
+ *
+ * A speaker that another app is playing on says so in the tune-in sheet, and
+ * once tuned in a card takes the place of the controls: what is playing, that
+ * what pressing play will do, and one button that does it: Homie takes the
+ * speaker over (elsewhere.js). Adding a song and searching work as usual.
+ *
+ * Where the hub has screens to offer, "Screens" in the header opens a sheet
+ * for putting the board on one and taking it off (screens.js).
  */
 (function (H) {
   'use strict';
@@ -49,7 +57,7 @@
     var store = hub.store;
     var homie = opts.companion || H.createCompanion(hub, { kind: 'phone' });
     var ui = {
-      sheet: false, tab: 'queue', query: '', results: null, searching: false, newQid: null,
+      sheet: false, screens: false, tab: 'queue', query: '', results: null, searching: false, newQid: null,
       add: null,     // this phone's own add: { key, title, phase, seen }, phase 'asking' | 'landing' | 'late'
       note: ''       // why the last add did not happen, shown above the results
     };
@@ -58,6 +66,11 @@
     var LANDING_MS = 8000, LATE_MS = 60000;
     var holds = H.createHolds(store);
     var stopPress = H.pressFeedback(root);
+    // A speaker busy with music Homie did not start, and the board on a
+    // television. Both files are optional: without them the page is as it was.
+    var take = H.createTakeover ? H.createTakeover(hub, { onChange: function () { render(); } }) : null;
+    var screens = H.createScreens ? H.createScreens(hub, { companion: homie, onChange: function () { render(); } }) : null;
+    function blocked() { return !!take && take.blocked(); }
 
     root.classList.add('hf');
     clear(root);
@@ -70,7 +83,12 @@
     zoneBtn.appendChild(zoneName);
     zoneBtn.appendChild(S.icon('down', TEAL, 2));
     var me = el('span', 'hf-me');
-    head.appendChild(zoneBtn); head.appendChild(me);
+    // Only where the hub has screens to offer.
+    var scrBtn = button('hf-screens-btn', 'Put the board on a television or smart display');
+    var scrCount = el('i');
+    scrBtn.appendChild(el('span', null, 'Screens')); scrBtn.appendChild(scrCount);
+    scrBtn.style.display = 'none';
+    head.appendChild(zoneBtn); head.appendChild(scrBtn); head.appendChild(me);
 
     /* ---- Homie -------------------------------------------------------- */
     var stage = el('div', 'hf-stage');
@@ -102,6 +120,23 @@
     startRow.appendChild(H.dots());
     info.appendChild(title); info.appendChild(artist); info.appendChild(bar); info.appendChild(liveRow); info.appendChild(startRow);
     now.appendChild(art); now.appendChild(info);
+
+    // Another app has the speaker: this card takes the place of the strip
+    // above and the buttons below.
+    var other = el('div', 'hf-else');
+    var oTop = el('div', 'hf-else-top');
+    var oArt = el('div', 'hf-art');
+    var oInfo = el('div', 'hf-info');
+    var oTitle = el('b'), oSong = el('span');
+    oInfo.appendChild(oTitle); oInfo.appendChild(oSong);
+    oTop.appendChild(oArt); oTop.appendChild(oInfo);
+    var oWhy = el('p');
+    var oTake = button('hf-btn hf-else-take');
+    oTake.textContent = 'Play from Homie instead';
+    var oCost = el('p', 'hf-else-cost');
+    [oTop, oWhy, oTake, oCost].forEach(function (n) { other.appendChild(n); });
+    // Play, on a speaker another app is using: Homie takes it over.
+    oTake.addEventListener('click', function () { if (!waiting()) hub.play(); });
 
     var transport = el('div', 'hf-transport');
     var bPrev = button('hf-btn', 'Previous song'); bPrev.appendChild(S.icon('prev', INK, 3));
@@ -176,7 +211,18 @@
     var sheetClose = button('hf-btn hf-sheet-close'); sheetClose.textContent = 'Stay where I am';
     sheet.appendChild(sheetTitle); sheet.appendChild(sheetNote); sheet.appendChild(sheetList); sheet.appendChild(sheetClose);
 
-    [head, stage, now, transport, volume, vNote, tabs, body, sheet].forEach(function (n) { root.appendChild(n); });
+    /* ---- Screens sheet: the board on a television ------------------------ */
+    var scrSheet = el('div', 'hf-sheet hf-screens');
+    var scrNote = el('p');
+    var scrList = el('div', 'hf-list');
+    var scrFoot = el('p', 'hf-screens-foot', 'It takes about seven seconds. A screen that is busy with something else is left alone: Homie never takes a screen over.');
+    var scrClose = button('hf-btn hf-sheet-close'); scrClose.textContent = 'Done';
+    scrSheet.appendChild(el('h2', null, 'The board on a screen'));
+    [scrNote, scrList, scrFoot, scrClose].forEach(function (n) { scrSheet.appendChild(n); });
+    scrBtn.addEventListener('click', function () { ui.screens = !ui.screens; ui.sheet = false; keys.screens = null; render(); });
+    scrClose.addEventListener('click', function () { ui.screens = false; render(); });
+
+    [head, stage, now, other, transport, volume, vNote, tabs, body, sheet, scrSheet].forEach(function (n) { root.appendChild(n); });
 
     homie.attach(canvas, { scale: 3 });
     homie.onChange(function (h) {
@@ -186,7 +232,7 @@
     });
 
     /* ---- Actions -------------------------------------------------------- */
-    zoneBtn.addEventListener('click', function () { ui.sheet = true; render(); });
+    zoneBtn.addEventListener('click', function () { ui.sheet = true; ui.screens = false; render(); });
     sheetClose.addEventListener('click', function () { ui.sheet = false; render(); });
     /* A second press while something is starting does not start something
        else, but it is not met with silence either. */
@@ -362,7 +408,9 @@
       // Tune-in sheet
       sheet.classList.toggle('is-on', showSheet);
       sheetClose.classList.toggle('is-off', !tuned);
-      if (showSheet && changed('sheet', s.zones.map(function (z) { return z.id + z.playback + z.title + z.listeners; }).join('|') + '|' + (tuned ? s.zone.id : '') + '|' + s.connected)) {
+      var anyBusy = s.zones.some(function (z) { return !!z.elsewhere; });
+      setText(sheetNote, 'Pick the speaker you are next to. You will see its queue and can add to it.' + (anyBusy && H.elsewhere ? ' ' + H.elsewhere.LIST_NOTE : ''));
+      if (showSheet && changed('sheet', s.zones.map(function (z) { return z.id + z.playback + z.title + z.listeners + (z.elsewhere ? z.elsewhere.app + z.elsewhere.playback + z.elsewhere.title : ''); }).join('|') + '|' + (tuned ? s.zone.id : '') + '|' + s.connected)) {
         clear(sheetList);
         if (!s.zones.length) {
           sheetList.appendChild(el('div', 'hf-empty', s.connected
@@ -371,14 +419,16 @@
         }
         s.zones.forEach(function (z) {
           var here = tuned && s.zone.id === z.id;
-          var b = button('hf-row hf-zone-row' + (here ? ' is-here' : ''));
+          var busyWith = z.elsewhere && H.elsewhere ? H.elsewhere.zoneLine(z) : '';
+          var b = button('hf-row hf-zone-row' + (here ? ' is-here' : '') + (busyWith ? ' is-busy' : ''));
           var ic = el('span', 'hf-zone-icon');
-          ic.appendChild(S.icon('speaker', here ? TEAL : INK, 3));
+          ic.appendChild(S.icon('speaker', busyWith ? '#ffd76a' : (here ? TEAL : INK), 3));
           b.appendChild(ic);
           var text = el('div', 'hf-row-text');
           text.appendChild(el('b', null, z.name));
           var doing = z.playback === 'playing' ? (z.title ? 'Playing ' + z.title : 'Playing') : (z.playback === 'paused' ? 'Paused' : 'Quiet');
-          text.appendChild(el('span', null, dots([z.kind, doing])));
+          // Another app has it: that is what is heard there, not Homie's queue.
+          text.appendChild(el('span', null, busyWith || dots([z.kind, doing])));
           b.appendChild(text);
           b.appendChild(el('span', 'hf-pill', here ? 'Here' : 'Tune in'));
           b.addEventListener('click', function () {
@@ -390,6 +440,29 @@
         });
       }
       if (!showSheet) keys.sheet = null;
+
+      // Screens: the board on a television
+      renderScreens(s);
+
+      // Another app's music on this speaker: shown, never controlled.
+      var theirs = blocked() ? s.elsewhere : null;
+      root.classList.toggle('is-elsewhere', !!theirs);
+      if (theirs) {
+        var ot = theirs.track;
+        if (changed('else.art', ot ? [ot.id, ot.image || '', ot.title].join('|') : 'none')) {
+          clear(oArt);
+          if (ot) oArt.appendChild(H.cover(ot));
+          else oArt.appendChild(S.icon('speaker', '#ffd76a', 5));
+          H.tint(oArt, ot);
+        }
+        setText(oTitle, H.elsewhere.headline(s));
+        setText(oSong, ot ? dots([ot.title, ot.artist]) : theirs.app + ' does not say what it is playing.');
+        setText(oWhy, H.elsewhere.why(s));
+        setText(oCost, H.elsewhere.cost(s));
+        // Pressed, and the speaker is still waking.
+        oTake.classList.toggle('is-waiting', !!s.starting);
+        setText(oTake, s.starting ? 'Starting\u2026' : 'Play from Homie instead');
+      }
 
       // Now playing
       var t = s.track;
@@ -508,6 +581,56 @@
       if (ui.tab !== 'add') keys.results = null;
     }
 
+    /* ---- The board on a screen -------------------------------------------- */
+    function renderScreens(s) {
+      var offered = !!screens && screens.offered();
+      if (changed('screens.offered', offered)) scrBtn.style.display = offered ? '' : 'none';
+      if (!offered) { ui.screens = false; scrSheet.classList.remove('is-on'); return; }
+      var n = screens.count();
+      setText(scrCount, n ? String(n) : '');
+      scrBtn.classList.toggle('is-on', n > 0 || ui.screens);
+      scrSheet.classList.toggle('is-on', ui.screens);
+      if (!ui.screens) return;
+      setText(scrNote, 'The board shows what is playing, what is up next and Homie, big enough to read across a room. ' +
+        (s.zone ? 'It will follow ' + s.zone.name + '.' : 'Tune in to a speaker first, so it knows which music to show.'));
+      if (!changed('screens', screens.key() + '|' + (s.zone ? s.zone.id : ''))) return;
+      clear(scrList);
+      screens.list().forEach(function (d) {
+        var job = screens.job(d.id);
+        var st = screens.status(d, s);
+        var r = el('div', 'hf-row hf-screen-row' + (d.showing ? ' is-on' : '') + (st.tone ? ' is-' + st.tone : ''));
+        var text = el('div', 'hf-row-text');
+        text.appendChild(el('b', null, d.name));
+        text.appendChild(el('span', null, st.text));
+        r.appendChild(text);
+        if (job) {
+          var wait = el('span', 'hf-pill is-waiting');
+          wait.appendChild(document.createTextNode(job.what === 'show' ? 'Putting it up' : 'Taking it off'));
+          wait.appendChild(H.dots());
+          r.appendChild(wait);
+        } else {
+          var mine = s.zone ? s.zone.id : null;
+          var swap = !!d.showing && !!mine && d.showing.zone !== mine;
+          var b = button('hf-pill' + (d.showing ? '' : ' is-solid'), (d.showing ? 'Take the board off ' : 'Show the board on ') + d.name);
+          b.textContent = d.showing ? 'Take it off' : 'Show the board';
+          b.addEventListener('click', function () {
+            if (d.showing) { screens.stop(d.id); return; }
+            if (!mine) { homie.say('Tune in to a speaker first, so the board knows which music to show.', 4500); return; }
+            screens.show(d.id, mine);
+          });
+          if (swap) {
+            var follow = button('hf-pill', 'Have the board on ' + d.name + ' follow ' + s.zone.name);
+            follow.textContent = 'Follow ' + s.zone.name;
+            follow.addEventListener('click', function () { screens.show(d.id, mine); });
+            var both = el('div', 'hf-screen-acts');
+            both.appendChild(follow); both.appendChild(b);
+            r.appendChild(both);
+          } else r.appendChild(b);
+        }
+        scrList.appendChild(r);
+      });
+    }
+
     var unsubscribe = store.subscribe(function (s, prev) {
       var e = s.event;
       if (e && (!prev.event || prev.event.seq !== e.seq) && (e.type === 'added' || e.type === 'boost')) {
@@ -525,6 +648,8 @@
       showSheet: function (on) { ui.sheet = !!on; render(); },
       destroy: function () {
         unsubscribe();
+        if (take) take.destroy();
+        if (screens) screens.destroy();
         holds.destroy();
         stopPress();
         clearInterval(timer);
