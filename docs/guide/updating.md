@@ -1,12 +1,13 @@
 # Update a panel
 
 Most changes never need a firmware update. A panel shows the pages the hub
-serves, so a change to a page reaches every panel when the hub is rebuilt:
+serves, and the pages are part of the hub's image, so a change to a page
+reaches every panel when the hub is upgraded. In the folder that holds
+`compose.yaml`:
 
 ```bash
-cd hub
-git pull
-docker compose up -d --build homie-hub
+docker compose pull
+docker compose up -d
 ```
 
 The firmware itself only needs to change for things that live on the panel:
@@ -70,8 +71,10 @@ its own screen the next time it is plugged into any computer's USB port.
 
 3. Copy `firmware/keys/upload-token` into the hub's firmware folder, keeping
    the name `upload-token`. With the default compose file that is
-   `hub/data/firmware/upload-token` on the server. Then run the publish
-   script again.
+   `data/firmware/upload-token` beside `compose.yaml` on the server. The
+   other way is to put what the file holds in the hub's `.env` as
+   `HOMIE_FIRMWARE_TOKEN` and run `docker compose up -d`. Then run the
+   publish script again.
 
 4. Put that build on each panel once, by cable, with
    `./scripts/push-firmware.sh`. A panel only trusts a key that is built

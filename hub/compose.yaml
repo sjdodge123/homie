@@ -1,8 +1,47 @@
-# The music engine behind Homie: Music Assistant.
+# Homie: the hub, and the music engine behind it, Music Assistant.
 #
-# Start it with `docker compose up -d` from this folder, then open
-# http://YOUR_SERVER_IP:8095 to create an account and sign in to your
-# streaming services.
+# This file works as downloaded. It needs no copy of the repository and
+# builds nothing: the hub comes as a published image with its pages inside.
+# On an always-on Linux server or NAS with Docker:
+#
+#   1. Put this file in a folder of its own and make the data folders:
+#        mkdir -p data/music-assistant data/firmware
+#   2. Start Music Assistant:
+#        docker compose up -d music-assistant
+#      Open http://YOUR_SERVER_IP:8095, set it up and create a long-lived
+#      access token.
+#   3. Put the token in a file named .env beside this one:
+#        MA_TOKEN=paste-the-token-here
+#   4. Start the rest:
+#        docker compose up -d
+#      Open http://YOUR_SERVER_IP:8380 on a phone or a laptop.
+#
+# Every setting is a line in that .env file; .env.example beside this file
+# in the repository lists them all. Nothing in this file needs editing.
+#
+# Three parts are optional and stay off until asked for by name, with
+# `docker compose --profile NAME up -d` or a line such as
+# COMPOSE_PROFILES=voice,youtube in .env:
+#
+#   voice    speech-to-text on this machine, for voice search
+#   youtube  a helper Music Assistant needs for YouTube Music
+#   https    an https front, for a proper name and the microphone in browsers
+#
+# What to keep: everything lives in two folders under ./data (or under
+# HOMIE_DATA_DIR). The containers themselves hold nothing, so upgrading is
+#   docker compose pull && docker compose up -d
+# and removing the containers loses nothing as long as those folders stay.
+#
+# The network: Music Assistant and the hub both use the server's own network
+# (`network_mode: host`) instead of a private Docker one. They find speakers
+# and screens by listening for announcements on the home network, and those
+# do not reach a private Docker network.
+#   - Linux and Synology: works as written. If the server runs a firewall,
+#     let the home network reach ports 8095 and 8380. On a Synology, make the
+#     data folders first: it will not create a missing one.
+#   - Docker Desktop on a Mac or Windows: not the place for a real install.
+#     Its containers run inside a virtual machine that the home network's
+#     announcements do not reach, so no speaker or screen is ever found.
 services:
   music-assistant:
     image: ghcr.io/music-assistant/server:latest
@@ -12,6 +51,10 @@ services:
     # Chromecast, AirPlay and other players on the home network.
     network_mode: host
     volumes:
+      # KEEP. Everything Music Assistant knows: its account, the sign-ins to
+      # your streaming services, speaker settings, and the access token the
+      # hub uses. Lose it and Music Assistant is set up again from nothing.
+      #
       # Create this folder before the first start. Some NAS systems, Synology
       # among them, refuse to create a missing folder and the container then
       # never appears.
@@ -20,63 +63,96 @@ services:
       - LOG_LEVEL=info
 
   # The Homie hub: translates between Music Assistant and Homie's screens and
-  # serves the pages in ui/. Open http://YOUR_SERVER_IP:8380 on any screen.
+  # serves their pages. Open http://YOUR_SERVER_IP:8380 on any screen.
   homie-hub:
-    build:
-      context: ..
-      dockerfile: hub/Dockerfile
+    # HOMIE_VERSION pins a release, such as 0.1.0. Left out, you get the
+    # newest. To build from source instead, see compose.dev.yaml.
+    image: ghcr.io/sjdodge123/homie-hub:${HOMIE_VERSION:-latest}
     container_name: homie-hub
     restart: unless-stopped
-    # Shares the server's network so it can reach Music Assistant locally.
+    # The server's own network, for two reasons. The hub reaches Music
+    # Assistant at 127.0.0.1, and it finds Chromecast screens to show the
+    # board on the same way Music Assistant finds speakers. It listens on
+    # HOMIE_PORT directly; there is no port to publish.
     network_mode: host
     environment:
-      - MA_URL=http://127.0.0.1:8095
-      # A long-lived access token created in Music Assistant. Put it in a
-      # .env file beside this one (ignored by git), never in this file.
-      - MA_TOKEN=${MA_TOKEN:?Create a token in Music Assistant and set MA_TOKEN}
-      - HOMIE_PORT=8380
+      # Where Music Assistant is. Only change it if Music Assistant runs on
+      # another machine or another port.
+      - MA_URL=${MA_URL:-http://127.0.0.1:8095}
+      # A long-lived access token created in Music Assistant. Put it in the
+      # .env file beside this one, never in this file. Without it the hub
+      # stops with "MA_TOKEN is not set" and Docker keeps starting it again,
+      # which does no harm.
+      - MA_TOKEN=${MA_TOKEN:-}
+      - HOMIE_PORT=${HOMIE_PORT:-8380}
       # Speakers not to offer, by name, separated by commas.
       - HOMIE_HIDE=${HOMIE_HIDE:-}
+      # Showing the board on Chromecast screens. HOMIE_CAST=off stops the hub
+      # looking for them. HOMIE_CAST_URL is the hub's address as a Chromecast
+      # can open it, such as http://192.168.1.10:8380; left empty, the hub
+      # uses the server's own address, which is right unless the server has
+      # more than one.
+      - HOMIE_CAST=${HOMIE_CAST:-}
+      - HOMIE_CAST_URL=${HOMIE_CAST_URL:-}
       # Voice search: a speech-to-text server with the common
-      # /v1/audio/transcriptions interface, such as the one below. Leave
-      # empty and voice search politely says it is not set up.
+      # /v1/audio/transcriptions interface, such as the optional one below
+      # (STT_URL=http://127.0.0.1:8000). Leave empty and voice search
+      # politely says it is not set up.
       - STT_URL=${STT_URL:-}
       - STT_MODEL=${STT_MODEL:-Systran/faster-whisper-small}
       - STT_LANGUAGE=${STT_LANGUAGE:-}
-      # Panel firmware updates: where published builds are kept. A build is
-      # about a gigabyte the first time. To let scripts/publish-firmware.sh
-      # upload, put a long random token in a file named upload-token in this
-      # folder, and the same token in firmware/keys/upload-token on the
-      # machine that builds.
+      - STT_API_KEY=${STT_API_KEY:-}
+      # Panel firmware: where published builds are kept (the folder mounted
+      # below), and what a publisher must present to upload one. Give the
+      # token here, or put it in a file named upload-token in that folder.
+      # With neither, uploads are refused.
       - HOMIE_FIRMWARE_DIR=/firmware
+      - HOMIE_FIRMWARE_TOKEN=${HOMIE_FIRMWARE_TOKEN:-}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
       # Where the hub keeps what it remembers: the names given to panels.
       # Without it they are forgotten each time the hub restarts.
       - HOMIE_STATE_DIR=/state
     volumes:
+      # KEEP. Panel firmware published to this hub, which panels update
+      # themselves from, and the upload-token file if you use one. Empty
+      # until somebody publishes a build; about a gigabyte after the first.
+      # Lose it and panels are offered no updates until a build is published
+      # again.
+      #
+      # The hub runs as whoever owns this folder, so it can always write
+      # here. If Docker had to make the folder, the hub takes it over as
+      # user 1000.
       - ${HOMIE_DATA_DIR:-./data}/firmware:/firmware
+      # KEEP. What the hub remembers: the names given to panels. Lose it and
+      # every panel goes back to "Panel 1", "Panel 2", and so on.
+      #
       # A volume Docker makes by itself, not a folder beside the others: a
       # hub that is already running gains it on its next start with nothing
       # to create first. (A missing folder stops the container appearing at
       # all on some NAS systems.) "docker compose down -v" would delete it.
+      # The hub hands it to whichever user it runs as.
       - homie-state:/state
 
-  # Optional: only needed for the YouTube Music source. Google requires a
-  # "proof of origin" token before anything plays, and this generates them.
-  # Music Assistant's YouTube Music setup points at it by default.
+  # Optional (profile "youtube"): only needed for the YouTube Music source.
+  # Google requires a "proof of origin" token before anything plays, and this
+  # generates them. Music Assistant's YouTube Music setup points at it by
+  # default. Keeps nothing.
   yt-po-token:
     image: brainicism/bgutil-ytdlp-pot-provider:latest
     container_name: yt-po-token
     restart: unless-stopped
+    profiles: ["youtube"]
     init: true
     ports:
       # Reachable from this server only.
       - "127.0.0.1:4416:4416"
 
-  # Optional: local speech-to-text for voice search (Whisper). Needs a
-  # processor with AVX; many small NAS boxes lack it, in which case run this
-  # one service on another machine and point STT_URL at it. After the first
-  # start, fetch a model once:
+  # Optional (profile "voice"): local speech-to-text for voice search
+  # (Whisper). Needs a processor with AVX; many small NAS boxes lack it, in
+  # which case run this one service on another machine and point STT_URL at
+  # it. After the first start, fetch a model once:
   #   curl -X POST http://localhost:8000/v1/models/Systran/faster-whisper-small
+  # then set STT_URL=http://127.0.0.1:8000 in .env and start the hub again.
   speech:
     image: ghcr.io/speaches-ai/speaches:latest-cpu
     container_name: homie-speech
@@ -85,11 +161,40 @@ services:
     ports:
       - "8000:8000"
     volumes:
+      # The downloaded speech model. Worth keeping only to save fetching it
+      # again; Docker keeps it for you under the name at the bottom.
       - hf-hub-cache:/home/ubuntu/.cache/huggingface/hub
     environment:
       - WHISPER__COMPUTE_TYPE=int8
       - STT_MODEL_TTL=-1
       - ENABLE_UI=false
+
+  # Optional (profile "https"): an https front for the hub, for a home that
+  # wants a name such as https://homie.example.com, and the microphone in
+  # desktop and phone browsers (they only allow it on https pages). Panels
+  # do not need it.
+  #
+  # It needs two things beside this file that you supply:
+  #   web/nginx.conf   from hub/web/nginx.conf in the repository
+  #   certs/           fullchain.pem and privkey.pem for the name
+  # and it takes ports 80 and 443 on the server. If those are taken (a NAS's
+  # own pages usually hold them), or to read what else a name at home needs,
+  # see "A name and https at home" in the README.
+  homie-web:
+    image: nginx:stable-alpine
+    container_name: homie-web
+    restart: unless-stopped
+    profiles: ["https"]
+    ports:
+      - "80:80"
+      - "443:443"
+    extra_hosts:
+      # nginx.conf sends everything on to "hub", port 8380: this server.
+      - "hub:host-gateway"
+    volumes:
+      - ./web/nginx.conf:/etc/nginx/nginx.conf:ro
+      # The certificate and its key. Yours to renew and to keep.
+      - ${HOMIE_CERT_DIR:-./certs}:/certs:ro
 
 volumes:
   hf-hub-cache:
@@ -105,3 +210,5 @@ volumes:
 #     "domain": "webserver",
 #     "last_error": null
 #   }
+#
+# then tell the hub, in .env: MA_URL=http://127.0.0.1:8195

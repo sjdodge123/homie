@@ -1,0 +1,20 @@
+# For people working on Homie: build the hub from this checkout instead of
+# pulling the published image. Laid over compose.yaml, from this folder:
+#
+#   docker compose -f compose.yaml -f compose.dev.yaml up -d --build homie-hub
+#
+# Everything else (settings, folders, the optional parts) is as compose.yaml
+# has it. To check the image you built the way the publishing workflow does:
+#
+#   ../scripts/check-hub-image.sh homie-hub:dev
+services:
+  homie-hub:
+    build:
+      context: ..
+      dockerfile: hub/Dockerfile
+    image: homie-hub:dev
+    # To see a change to a page without building again, serve the pages
+    # straight from the checkout. This also serves ui/dev/, which the
+    # published image leaves out.
+    # volumes:
+    #   - ../ui:/app/ui:ro
