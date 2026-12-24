@@ -74,7 +74,9 @@
  * name for shows nothing extra.
  *
  * After a spell with no input (opts.saverMs, 0 for never) the whole screen
- * goes to Homie (screensaver.js). The input that wakes it only wakes it.
+ * goes to Homie (screensaver.js). A press or a touch that wakes it only
+ * wakes it. A turn of the knob wakes it and changes the volume, from the
+ * first click.
  * The DOM is built once and then patched; nothing re-renders unless the
  * part of the state it shows has changed.
  */
@@ -113,6 +115,7 @@
       goNow: null,       // set while a song from the queue starts: what was playing when it was pressed
       holdStart: 0,      // when preset 4 went down
       wokeAt: 0,         // when the screensaver was last woken
+      wokeByTurn: false, // and whether a turn of the knob did it
       swallowUp: 0,      // the preset whose press woke it; its release is ignored
       rearm: false       // an input happened: restart the list timer
     };
@@ -457,20 +460,37 @@
       }, modal ? opts.listMs * 2 : opts.listMs);
     }
 
-    /* The input that wakes the screensaver only wakes it: it is swallowed,
-       along with the rest of the same gesture (the other clicks of one spin
-       of the knob, the release of the same button). */
+    /* A press or a touch that wakes the screensaver only wakes it: it is
+       swallowed, along with the rest of the same gesture (the release of
+       the same button). Nobody should skip a song or start one by reaching
+       for a dark screen.
+
+       A turn of the knob is the exception. Turning it up or down is what
+       somebody walking past a sleeping panel wants, and it does nothing
+       they cannot see and undo, so it wakes the screen and counts, from the
+       first click. Only when the knob is the volume: a list is not scrolled
+       by a turn nobody could see the start of. */
     function wokeSaver(a) {
       if (!saver) return false;
+      var turn = a.type === 'turn';
       if (saver.wake()) {
         ui.wokeAt = Date.now();
+        ui.wokeByTurn = turn;
         ui.swallowUp = a.type === 'preset' && a.phase === 'down' ? a.n : 0;
-        return true;
+        return !(turn && knobIsVolume());
       }
       if (a.type === 'preset' && a.phase === 'up' && ui.swallowUp === a.n) { ui.swallowUp = 0; return true; }
-      if (Date.now() - ui.wokeAt < 350) return true;
+      if (Date.now() - ui.wokeAt < 350) {
+        // The rest of the spin that woke it carries on being the volume.
+        // Anything else this soon is still the gesture that woke it.
+        if (!(turn && ui.wokeByTurn && knobIsVolume())) return true;
+      }
       saver.poke();
       return false;
+    }
+    function knobIsVolume() {
+      var s = store.get();
+      return knobMode(s, activeScreen(s)) === 'volume';
     }
 
     function onInput(a) {

@@ -281,10 +281,12 @@ edges, so nothing sits in one place for hours.
 
 - **The setting** is `saverMs` on `mountPanel` and `mountBoard`, two minutes by
   default, 0 for never. On a page it is `?saver=300` (seconds).
-- **Waking.** Any touch, knob turn or button wakes the normal screen at once,
-  and that input does nothing else: the rest of the same spin of the knob,
-  the release of the same button and the lift of the same finger are
-  swallowed too.
+- **Waking.** Any touch, knob turn or button wakes the normal screen at once.
+  A touch or a button does nothing else: the release of the same button and
+  the lift of the same finger are swallowed too, so nobody skips a song by
+  reaching for a sleeping panel. A turn of the knob is the exception: when
+  the knob is the volume it changes the volume from its first click, as it
+  would on a waking panel.
 - **The board** is not touched by anybody, so a new song or something a guest
   does wakes it; it goes back to Homie after the same spell.
 - **Reactions** still play: when a guest adds a song the big Homie cheers and
