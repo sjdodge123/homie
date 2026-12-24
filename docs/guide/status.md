@@ -20,7 +20,7 @@ wrote it. Nobody outside that home has reported setting it up.
 
 | Thing | Where it is |
 |---|---|
-| The hub, version 0.1.0 | The container image `ghcr.io/sjdodge123/homie-hub`, for amd64 and arm64, with every page inside it. `hub/compose.yaml` runs it beside Music Assistant. See [Start the hub](hub.md). |
+| The hub, version 0.1.1 | The container image `ghcr.io/sjdodge123/homie-hub`, for amd64 and arm64, with every page inside it. `hub/compose.yaml` runs it beside Music Assistant. See [Start the hub](hub.md). |
 | Panel software for a Car Thing | Source only, in `firmware/`. There is no ready-made build to download: each home builds its own, because the hub's address is built in. |
 | The Bluetooth bridge for a Linux box | One service file, `bridge/homie-bt-nap.service`. |
 | The receiver audio experiment | One script, `capture/live_stream.py`. |
@@ -29,14 +29,14 @@ wrote it. Nobody outside that home has reported setting it up.
 
 | What | Status | What has been seen |
 |---|---|---|
-| The hub from the published image | **Works** | Version 0.1.0 runs in the home Homie was written in, on a NAS. `hub/compose.yaml` as downloaded has been started on a developer's machine. The publishing workflow starts the amd64 build and checks it before anything is pushed; the arm64 build is made by emulation and is not started by that check. |
+| The hub from the published image | **Works** | Version 0.1.1 runs in the home Homie was written in, on a NAS. `hub/compose.yaml` as downloaded has been started on a developer's machine. The publishing workflow starts the amd64 build and checks it before anything is pushed; the arm64 build is made by emulation and is not started by that check. |
 | The hub reading speakers, queues and search from Music Assistant | **Works** | Against a live system with Chromecast speakers and speaker groups. Other kinds of speaker that Music Assistant supports have not been tried with Homie. |
 | Screens controlling real music through the hub | **Works** | Volume, live radio and an ordinary song's track bar were confirmed on a Car Thing. |
 | Each device getting its own page from the hub's address | **Works** | A phone gets the remote, anything bigger gets the desktop page. A TV has to be given the board's address by hand. |
 | Two panels on one hub | **Works** | |
 | Voice search from a panel | **Works** | Hold a button, say a song, pick a result. Speech is turned into text by a server in the house, and the music is lowered while Homie listens. |
 | Voice search from a phone or a laptop | **Partly** | The pages have it. A browser only allows the microphone on an https address, so it needs an https front such as the one in [Start the hub](hub.md). The pages load through a front of that kind in the home Homie was written in; voice from a phone has not been tried there, and the compose file's own front has only been started on a developer's machine. |
-| Updating the hub | **Partly** | `docker compose pull` and `docker compose up -d` fetch the newest release. Only one version has been published so far, so nobody has yet seen an update arrive, by hand or through an automatic updater. |
+| Updating the hub | **Partly** | `docker compose pull` and `docker compose up -d` fetch the newest release. Seen once, by hand: one home's hub went from 0.1.0 to 0.1.1 by pulling the newer image, and its two panels had rejoined within ten seconds of it starting. Nobody has yet seen an update arrive through an automatic updater. |
 | A sign-in | **Not yet** | The hub has none. Anyone who can reach its address can control the music. Keep it on the home network. |
 
 ## A Car Thing as a panel
