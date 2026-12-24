@@ -197,8 +197,8 @@ and serving the result from a sub-path. It has not been run on GitHub.
   the phone, 1280 by 720 for the board, 1280 by 760 for the desktop page.
   The pairing and update screens are `firmware/panel/connect.html` with
   made-up `bt.json` and `update.json` beside it. The Add a Car Thing picture
-  is the desktop page's flow in its rehearsal mode,
-  `desktop.html?setup=1&flasher=mock`. Retake them when a page changes its
+  is the first screen of the desktop page's flow, `desktop.html?mock=1&setup=1`,
+  with no Car Thing plugged in. Retake them when a page changes its
   look. The front page uses the panel, phone, board, desktop, setup and
   update-ready pictures; the guide uses the pairing and the two update ones.
 - **What works today.** `guide/status.md` is the only list. The README
