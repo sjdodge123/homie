@@ -54,6 +54,8 @@
   var PING_MS = 30000;            // measure the clock offset this often
   var FIRST_PINGS_MS = [0, 700, 2500]; // and a few quick ones after connecting
   var PONG_WAIT_MS = 10000;       // no pong in this long: the line is dead
+  var PROBE_QUIET_MS = 4000;      // nothing heard for this long: check the line before trusting it with a command
+  var PROBE_WAIT_MS = 2500;       // and a check gets this long to be answered
   var OPEN_WAIT_MS = 8000;        // no welcome in this long: try again
   var REPLY_WAIT_MS = 8000;       // give up on a command's reply
   var ADD_WAIT_MS = 25000;        // except an add: the hub answers only once the music system has taken the song
@@ -61,6 +63,8 @@
   var BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
   var VOL_SEND_MS = 60;           // a spinning knob sends at most one volume per this
   var VOL_HOLD_MS = 1500;         // our own volume outranks the hub's for this long
+  var VOL_REPLY_MS = 2500;        // the hub answers a volume at once; slower than this, check the line
+  var VOL_KEEP_MS = 15000;        // a level the line lost is sent again if the line is back this soon
   var VOICE_NOTICE_MS = 4500;     // how long "voice is not set up" stays up
   var MIN_TALK_MS = 300;          // a recording shorter than this is a slip, not a search
   var TALK_WAIT_MS = 5000;        // give up if the hub never says "listening"
@@ -103,11 +107,15 @@
     var ws = null, open = false, closed = false, greeted = false;
     var attempt = 0, retryTimer = null, openTimer = null;
     var pingTimer = null, pongTimer = null, pingSentAt = 0, firstPings = [];
+    var lastHeard = 0, heard = 0;     // when the hub last said anything (mono), and how many times it has
+    var probeTimer = null;            // a check of the line in flight
     var offset = 0, samples = [], lastRtt = null;
     var lastRaw = null;               // the hub's latest state, untouched
     var cmdSeq = 0, pending = {};     // id -> { done, timer }
     var vol = null;                   // { value, until, acked } while our own volume is showing
     var volSendTimer = null, volDirty = false, volHoldTimer = null;
+    var askedVol = null;              // { value, at }: the last level sent that the hub has not answered
+    var lostVol = null;               // { value, at }: a level turned to that a failing line never delivered
     var notices = [];
     var askedVoiceAt = 0, prevPhase = 'off', episode = null, hold = null, holdTimer = null;
     var wallAt = Date.now(), tickAt = mono(), jumpTimer = null;
@@ -140,11 +148,19 @@
     function cmd(cmdName, args, done, waitMs) {
       var msg = { t: 'cmd', name: cmdName };
       if (args) msg.args = args;
+      // Somebody is acting on a line that has said nothing for a while. It
+      // may have died quietly, so ask first: the check goes out ahead of the
+      // command and the hub answers it first. Not while an earlier command
+      // is still being answered, which is what the hub would be busy with.
+      if (open && mono() - lastHeard > PROBE_QUIET_MS && !Object.keys(pending).length) probe();
       var id = 0;
       if (done) {
         id = ++cmdSeq;
         msg.id = id;
-        pending[id] = { done: done, timer: setTimeout(function () { settle(id, { ok: false, why: 'timeout' }); }, waitMs || REPLY_WAIT_MS) };
+        pending[id] = { done: done, timer: setTimeout(function () {
+          settle(id, { ok: false, why: 'timeout' });
+          probe();   // no answer at all: find out whether the line is still there
+        }, waitMs || REPLY_WAIT_MS) };
       }
       var sent = send(msg);
       if (!sent && id) setTimeout(function () { settle(id, { ok: false, why: 'unsent' }); }, 0);
@@ -171,6 +187,28 @@
       clearTimeout(pongTimer);
       pongTimer = setTimeout(function () { drop(); }, PONG_WAIT_MS);
     }
+    /* A quick check of the line, for when somebody is waiting on it.
+
+       A panel's link can die without the browser hearing of it: the panel
+       moves from one Bluetooth bridge to another, or the link drops and
+       comes back with the old connection stuck behind it. The page then
+       believes it is connected, the knob moves the number on the screen,
+       and nothing reaches the hub until the half-minute ping notices. So
+       when it matters, ask now and give the answer a couple of seconds.
+       Anything at all from the hub in that time is an answer. Silence
+       closes the line and opens another at once, which does not wait
+       behind whatever the old one was stuck on. */
+    function probe() {
+      if (!open || probeTimer) return;
+      var sock = ws, before = heard;
+      ping();
+      probeTimer = setTimeout(function () {
+        probeTimer = null;
+        if (ws !== sock || heard !== before) return;
+        drop();
+        nudgeRetry();
+      }, PROBE_WAIT_MS);
+    }
 
     /* ================================================================ */
     /* Wire: what comes in                                               */
@@ -179,6 +217,8 @@
       var msg;
       try { msg = JSON.parse(data); } catch (e) { return; }
       if (!msg || typeof msg !== 'object') return;
+      lastHeard = mono();
+      heard++;
       if (msg.t === 'welcome') {
         hub.id = text(msg.id);
         // A first guess, good to within the network delay, so the first
@@ -190,6 +230,7 @@
         greet();
         lastRaw = msg.state;
         apply();
+        resendVolume();
       } else if (msg.t === 'reply') {
         settle(msg.id, { ok: msg.ok === true, result: msg.result, error: msg.error });
       } else if (msg.t === 'pong') {
@@ -491,13 +532,28 @@
         volSendTimer = null;
         if (volDirty) sendVolume();
       }, VOL_SEND_MS);
+      var asked = askedVol = { value: mine.value, at: mono() };
       var sent = cmd('setVolume', { volume: mine.value }, function (reply) {
+        // Taken or refused, the hub has heard it. Silence leaves it owed.
+        if ((reply.ok || reply.error) && askedVol === asked) askedVol = null;
         if (vol !== mine) return;         // the knob has moved on since
         if (reply.ok) { mine.acked = true; return; }
         releaseVolume();                  // refused: show what is really set
         if (reply.error) notify(text(reply.error));
-      });
+      }, VOL_REPLY_MS);
       if (!sent) releaseVolume();
+    }
+    /* The line went while a level was on its way: what the screen showed
+       was never set. If the line is back soon, set it, so the turn the
+       person made is the turn they get. Later than that they have moved on,
+       and a level arriving from nowhere would only startle. */
+    function resendVolume() {
+      var w = lostVol;
+      if (!w) return;
+      if (mono() - w.at > VOL_KEEP_MS) { lostVol = null; return; }
+      if (!open || !store.get().zone) return;   // not tuned in again yet: the next state may be
+      lostVol = null;
+      showVolume(w.value);
     }
     function dropVolume() { vol = null; clearTimeout(volHoldTimer); }
     function releaseVolume() { dropVolume(); apply(); }
@@ -739,7 +795,14 @@
       greeted = false;
       clearTimeout(openTimer);
       stopPings();
+      clearTimeout(probeTimer);
+      probeTimer = null;
       samples = [];
+      // What the screen showed and the hub never took: the level still on
+      // show, or the last one sent that went unanswered.
+      if (vol && !vol.acked) lostVol = { value: vol.value, at: mono() };
+      else if (askedVol) lostVol = askedVol;
+      askedVol = null;
       dropStart();   // before the replies are given up on, so it ends quietly
       Object.keys(pending).forEach(function (id) { settle(id, { ok: false, why: 'lost' }); });
       add = null;
@@ -773,6 +836,9 @@
       retryTimer = setTimeout(connect, 300);
     }
     function onVisible() { if (!document.hidden) nudgeRetry(); }
+    /* The device says its network has changed (a panel moving to another
+       bridge shows up as this): the line we hold may belong to the old one. */
+    function onNetwork() { nudgeRetry(); probe(); }
 
     /* showBoard and stopBoard: the hub answers when the screen has. */
     function askBoard(cmdName, args, done) {
@@ -970,13 +1036,18 @@
         add = null;
         endTalk();
         dropUpload();
-        window.removeEventListener('online', nudgeRetry);
+        window.removeEventListener('online', onNetwork);
+        if (netInfo) netInfo.removeEventListener('change', onNetwork);
         document.removeEventListener('visibilitychange', onVisible);
+        clearTimeout(probeTimer);
+        lostVol = null;
         if (ws) drop();
       }
     };
 
-    window.addEventListener('online', nudgeRetry);
+    window.addEventListener('online', onNetwork);
+    var netInfo = navigator.connection && navigator.connection.addEventListener ? navigator.connection : null;
+    if (netInfo) netInfo.addEventListener('change', onNetwork);
     document.addEventListener('visibilitychange', onVisible);
     jumpTimer = setInterval(watchClock, 2000);
     connect();

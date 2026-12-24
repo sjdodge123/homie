@@ -43,7 +43,7 @@
         superbird = nixosSystem {
           system = "aarch64-linux";
           specialArgs = {
-            inherit self;
+            inherit self nixos-superbird;
           };
           modules = [
             nixos-superbird.nixosModules.superbird

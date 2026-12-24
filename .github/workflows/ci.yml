@@ -49,6 +49,8 @@ jobs:
         run: node ui/anim/check.js
       - name: The browser flasher, against a pretend Car Thing
         run: node --test ui/dev/flasher.test.js
+      - name: The hub client's line checks, against a pretend socket
+        run: node --test ui/dev/hub-client.test.js
 
   scripts:
     name: Shell scripts

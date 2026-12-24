@@ -47,6 +47,7 @@ wrote it. Nobody outside that home has reported setting it up.
 | The knob, the four preset buttons and touch reaching the page | **Works** | The back button and the small fifth button are confirmed at the Car Thing's kernel and not yet confirmed to reach the page. Nothing on the page depends on either alone. |
 | The built-in microphones | **Works** | Four channels, heard by the panel's browser. A spoken test registered clearly above the room's quiet level. |
 | A panel finding the hub by itself after a restart | **Works** | |
+| A quiet panel handing its screen to Homie, and waking on a touch, a turn or a button | **Partly** | The screensaver works. Under it, panel software up to v0.0.11 lets the Car Thing's screen manager switch the display off after five minutes, and the first 1.7 seconds of knob clicks are then lost while it wakes (measured on one panel). v0.0.12 switches that timer off and has not been run on a Car Thing yet. |
 | A name for each panel, kept by the hub | **Partly** | The hub side is in version 0.1.0 and passes its tests: a panel that sends an id is called `Panel 1`, `Panel 2` and so on, and the name outlasts a restart. The firmware that makes a Car Thing send its id is merged but has never been built or run on a Car Thing. No page lets a person rename a panel yet: the hub has the command and no screen offers it. |
 | Going back to the stock software | **Not yet** | Never proven, and Homie has no step that does it. See [Prepare a Car Thing](prepare-a-car-thing.md). |
 
