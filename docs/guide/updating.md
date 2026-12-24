@@ -10,6 +10,9 @@ docker compose pull
 docker compose up -d
 ```
 
+A hub can also be left to pick up new releases by itself. See "Staying up to
+date" in [Start the hub](hub.md).
+
 The firmware itself only needs to change for things that live on the panel:
 the Bluetooth link, the pairing and update screens, the browser, the hub's
 address or the panel's label.
@@ -19,7 +22,7 @@ There are three ways to change it.
 | Way | When | Status |
 |---|---|---|
 | [By cable](#by-cable) | The panel is plugged into the Mac that builds the firmware. | Works. This is how panels have been changed so far. |
-| [From the hub](#from-the-hub) | The panel is anywhere in reach of its bridge. | Written. The hub side runs live. The panel side has only been run against stand-in tools, so treat it as unproven on a real Car Thing. |
+| [From the hub](#from-the-hub) | The panel is anywhere in reach of its bridge. | Seen once, on one panel: offered on its screen, accepted with the knob, on the new version about twenty seconds later and still on it after a restart. Putting the old software back after an update that fails has only been run against stand-in tools. |
 | [Flash it again](prepare-a-car-thing.md) | A change to the kernel, or a panel a push cannot recover. | Works. |
 
 ## By cable
@@ -89,6 +92,15 @@ its own screen the next time it is plugged into any computer's USB port.
    version, the panel says **Update ready**. Press the knob to install it.
    Back leaves it for later.
 
+![A panel saying Update ready: press the knob to update, back leaves it for later.](../assets/img/panel-update-ready.png)
+
+While it installs, the whole screen changes so that nobody pulls the cable:
+
+![A panel updating, with an amber band across the top reading Updating, do not unplug.](../assets/img/panel-updating.png)
+
+Those pictures are the panel's own page shown in a desktop browser with
+made-up version numbers. They are not photographs of a Car Thing.
+
 The cable is the cue and the power, not the route. The build comes from the
 hub over the panel's Bluetooth link, because a computer does not pass a
 panel's traffic on unless it has been set up to. So the panel has to be in
@@ -114,5 +126,11 @@ A change to the kernel still needs a reflash.
 ## New panels from the hub's pages
 
 `scripts/publish-firmware.sh` also uploads the installer, about 3 GB the
-first time, for the "Add a Car Thing" flow on the desktop page to use. That
-flow is a rehearsal today and uses none of it. Nothing depends on it yet.
+first time. It is sent only when `firmware/out/` holds an installer of the
+version being published, so run `./scripts/build-firmware.sh` for that
+version first; the script says so when it skips it.
+
+The installer is what the **Add a Car Thing** button on the desktop page
+writes onto a new Car Thing, and that button has nothing to install until
+one is published. Nothing has been written to a real Car Thing that way yet.
+See [Add a Car Thing from the browser](add-a-car-thing.md).

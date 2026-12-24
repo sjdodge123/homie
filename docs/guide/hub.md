@@ -10,12 +10,14 @@ server. The hub comes as a published image, `ghcr.io/sjdodge123/homie-hub`,
 for the two kinds of processor home servers have (amd64 and arm64), with its
 pages inside.
 
-> **How far this has been taken.** The image has been built for both kinds
-> of processor and checked on a developer's machine: it starts, answers its
-> health check, serves the pages and reaches a stand-in for Music Assistant.
-> Nobody outside the home Homie was written in has installed from it yet.
-> If Docker says the image is `denied` or `not found`, it has not been
-> published yet: see [Building it yourself](#building-it-yourself).
+> **How far this has been taken.** Version 0.1.0 is published for both
+> kinds of processor and can be pulled without signing in to anything. It
+> runs in the home Homie was written in, on a NAS. The compose file as
+> downloaded has been started on a developer's machine, where the hub
+> answered its health check, served the pages and reached a stand-in for
+> Music Assistant. Nobody outside that home has reported installing from it.
+> The arm64 build is made by emulation and has not been checked the way the
+> amd64 one is before each release.
 
 Everything on this page is typed on that server.
 
@@ -140,12 +142,13 @@ one, run `docker compose up -d` again so the hub reads it.
 | `HOMIE_CAST_URL` | The hub's address as a Chromecast can open it, such as `http://192.168.1.10:8380`. The default is the server's own address and port. |
 | `STT_URL`, `STT_MODEL`, `STT_LANGUAGE`, `STT_API_KEY` | Voice search. See below. |
 | `HOMIE_FIRMWARE_TOKEN` | The upload token for panel firmware, in place of the `upload-token` file. See [Update a panel](updating.md). |
+| `HOMIE_CERT_DIR` | For the optional https front: the folder that holds the certificate and its key. Default `./certs`. |
 | `LOG_LEVEL` | How much the hub writes to its log. Default `info`. |
 
 The hub's own description of each is at the top of
 `hub/homie_hub/__main__.py`.
 
-## What to keep, and upgrading
+## What to keep
 
 The containers hold nothing. Everything worth keeping is in the two data
 folders and one volume Docker makes for the hub:
@@ -156,19 +159,51 @@ folders and one volume Docker makes for the hub:
 | `data/firmware` | Panel firmware published to this hub, and the `upload-token` file if you use one. Empty until somebody publishes a build. | Panels are offered no updates until a build is published again. |
 | the `homie-state` volume | The names you have given your panels. Docker makes it by itself; `docker compose down -v` deletes it. | Every panel goes back to "Panel 1", "Panel 2", and so on. |
 
-Keep `.env` too. To upgrade:
+Keep `.env` too.
+
+The hub does not run as root inside its container. It runs as whoever owns
+the firmware folder, so it can always save there and so can you. If Docker
+had to make the folder itself, the hub takes it over as user 1000.
+
+## Staying up to date
+
+A new version of the hub is published each time the repository gets a
+version tag. It goes out under two names: its own number, such as `0.1.0`,
+and `latest`, which always points at the newest release. (A pre-release,
+such as `0.2.0-rc1`, gets its own number only.) The compose file asks for
+`latest` unless you say otherwise.
+
+To upgrade by hand, in the folder that holds `compose.yaml`:
 
 ```bash
 docker compose pull
 docker compose up -d
 ```
 
-The pages every screen shows are part of the hub's image, so this is also
-how a change to a page reaches every panel, phone and TV.
+To have it happen by itself, run a tool that watches for new images and
+restarts the container when one appears. Watchtower is one such tool.
+Because the hub follows `latest`, a new release is all it needs to see. Two
+things to know before you do:
 
-The hub does not run as root inside its container. It runs as whoever owns
-the firmware folder, so it can always save there and so can you. If Docker
-had to make the folder itself, the hub takes it over as user 1000.
+- A tool like that updates every container it is pointed at. Music
+  Assistant's image in the compose file is also `latest`. Point the tool at
+  `homie-hub` alone if you want Music Assistant to wait for you.
+- The pages every screen shows are part of the hub's image. An update
+  changes what every panel, phone and TV shows, with nobody having pressed
+  anything.
+
+To stay on one version until you choose to move, name it in `.env`. An
+updater then has nothing to follow:
+
+```bash
+HOMIE_VERSION=0.1.0
+```
+
+Only one version has been published so far. So nobody has yet seen an
+update arrive, by hand or through an updater.
+
+Upgrading the hub does not change the software on a Car Thing itself. For
+that see [Update a panel](updating.md).
 
 ## The network
 
@@ -183,7 +218,7 @@ phones and Chromecasts at the server's address on port 8380.
 | Where | What differs |
 |---|---|
 | An ordinary Linux server | Nothing. If the server runs a firewall, let the home network reach ports 8095 and 8380: with the server's own network, Docker does not open them for you. |
-| A Synology | Its Docker has the same network setting, so the file is used as written. Make the data folders before the first start. The NAS's own pages hold ports 80 and 443, which only matters for the optional https front. The published image itself has not been run on a Synology yet. |
+| A Synology | Its Docker has the same network setting, so the file is used as written. Make the data folders before the first start. The NAS's own pages hold ports 80 and 443, which only matters for the optional https front. The published image has run on one. |
 | Docker Desktop on a Mac or Windows | Not the place for a real install. Its containers run inside a virtual machine that the home network's announcements do not reach, so Music Assistant finds no speakers and the hub finds no screens. Only its pages can be looked at there, and [the demo](demo.md) does that with less work. |
 
 If the server has more than one address on the home network, the hub may
@@ -278,8 +313,8 @@ from this compose file in a home.
 
 ## Building it yourself
 
-For working on the hub, or if the published image is not there. This needs
-the repository:
+For working on the hub, or for running a change that has not been released
+yet. This needs the repository:
 
 ```bash
 git clone https://github.com/sjdodge123/homie.git homie
@@ -321,16 +356,18 @@ registry. It never runs for a pull request.
 - **Before publishing** the workflow builds the image, starts it and runs
   `scripts/check-hub-image.sh` against it. If that fails, nothing is pushed.
 
-One setting has to be changed by hand, once, after the first run. GitHub
-creates a new package private, and a private image can only be pulled by
-somebody signed in with access to it. On GitHub: your profile, "Packages",
-`homie-hub`, "Package settings", and under "Danger Zone" change the
-visibility to public. While there, check under "Manage Actions access" that
-the repository is listed with the "Write" role; GitHub adds it when a
-workflow creates the package. Nothing in the repository's own settings needs
-to change: the workflow asks for the one permission it needs. This is
-written from how GitHub's packages have worked, not from doing it for this
-repository, so the names of the menus may have moved.
+For this repository the package is already public, which is why the image
+pulls without a sign-in. The rest of this paragraph is for a copy of the
+repository under another owner. GitHub creates a new package private, and a
+private image can only be pulled by somebody signed in with access to it.
+So one setting has to be changed by hand, once, after the first run. On
+GitHub: your profile, "Packages", `homie-hub`, "Package settings", and under
+"Danger Zone" change the visibility to public. While there, check under
+"Manage Actions access" that the repository is listed with the "Write"
+role; GitHub adds it when a workflow creates the package. Nothing in the
+repository's own settings needs to change: the workflow asks for the one
+permission it needs. The menu names are written from how GitHub's packages
+have worked and may have moved.
 
 ## Keep it at home
 

@@ -1,10 +1,15 @@
 # Prepare a Car Thing
 
 This page turns a stock Spotify Car Thing into a Homie panel. It is the route
-that works today: three scripts, run in a terminal on a Mac.
+that works today: three scripts, run in a terminal on a Mac. Every Car Thing
+that runs Homie was set up this way.
 
-The guided "Add a Car Thing" flow on the desktop page will replace it one
-day. Today that flow is a rehearsal and sets up nothing.
+The **Add a Car Thing** button on the desktop page is meant to replace the
+flashing tools and the flashing script, steps 1 and 5, with screens in a
+browser. It drives a real USB flasher now, but nothing has been written to a
+real Car Thing with it yet. See
+[Add a Car Thing from the browser](add-a-car-thing.md). Steps 2 and 3 below,
+the build, are needed either way.
 
 > **Read before you flash anything.**
 >
@@ -17,6 +22,11 @@ day. Today that flow is a rehearsal and sets up nothing.
 > read and which installing Homie overwrites. What that area holds on a given
 > unit is not known, and putting a Car Thing back to stock has not been
 > proven. Treat the change as one-way.
+>
+> The only thing in Homie that copies that area is the backup step of
+> [Add a Car Thing from the browser](add-a-car-thing.md), which saves the
+> first 172 MiB of storage whole. It has been done once on a real Car Thing.
+> Restoring from it has not been tried either.
 >
 > The copy holds the original vendor software and is tied to your device. Keep
 > it, keep it private, and never commit or share it. Git ignores the
@@ -52,7 +62,7 @@ Open `firmware/local.nix` and set three things:
 | Setting | What to put |
 |---|---|
 | `homie.hubUrl` | Your hub's address as a panel will reach it, with no slash at the end: `"http://192.168.1.10:8380"`. Plain http and the server's address are what panels have been run with. |
-| `homie.panelLabel` | What this panel calls itself to the hub: `"Kitchen panel"`. |
+| `homie.panelLabel` | What a panel calls itself to a hub that keeps no name for it: `"Kitchen panel"`. See "Another Car Thing" below. |
 | `homie.timeUrls` | One or more plain-http addresses on your network to read the time from. A Car Thing has no clock battery and wakes up in the past. The hub's own health address works: `"http://192.168.1.10:8380/homie/health"`. |
 
 Git ignores `local.nix`, so your addresses stay out of the repository.
@@ -137,10 +147,21 @@ the next page: [Pair it to a bridge](pair-a-bridge.md).
 
 ## Another Car Thing
 
-Repeat steps 4 to 6 with a new name. The label is built into the firmware, so
-a second panel flashed from the same build calls itself the same thing. To
-give it its own label, change `homie.panelLabel` in `firmware/local.nix` and
-run `./scripts/build-firmware.sh` again before flashing it.
+Repeat steps 4 to 6 with a new name for the backup. One build serves every
+Car Thing in the house.
+
+Telling the panels apart is the hub's job. The panel software works out a
+short id from the Car Thing's own hardware and sends it to the hub, and the
+hub keeps a name for each id: `Panel 1`, `Panel 2`, and so on. See "Panels
+and their names" in [Open the hub](open-the-hub.md). Two things about that
+are not finished:
+
+- The part of the panel software that sends the id is in the repository but
+  has never been built or run on a Car Thing.
+- No page lets you change a panel's name yet.
+
+`homie.panelLabel` is what a panel calls itself to a hub that keeps no name
+for it. It is built in, so two panels from one build share it.
 
 ## What has and has not been proven here
 
@@ -150,4 +171,6 @@ run `./scripts/build-firmware.sh` again before flashing it.
 - Going back to the stock software has not been proven.
 - Doing any of this from Linux or Windows has not been tried.
   `scripts/flash-panel.sh` uses `caffeinate` and `shasum`, which macOS has.
-- Doing any of this from the browser does not work yet.
+- From the browser, one complete backup has been taken from a real Car
+  Thing. Nothing has been written to one that way. See
+  [Add a Car Thing from the browser](add-a-car-thing.md).
