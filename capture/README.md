@@ -4,9 +4,11 @@ Turns a live audio source, such as the line output of a receiver, into a
 stream on the home network that Music Assistant can play on any speaker or
 group.
 
-This is a proof of the software half only. It has been checked on one
-computer with test signals. It has not yet been played through Music Assistant
-or captured from a real audio input.
+This is an experiment, and a proof of the software half only. It has been
+checked on one computer with test signals, and its test tone has been played
+through Music Assistant on one real speaker, about five seconds behind the
+source. Nothing has been captured from a real audio input yet, and no way of
+getting a receiver's audio to other speakers has been chosen.
 
 ## What is here
 
