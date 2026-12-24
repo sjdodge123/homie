@@ -176,8 +176,9 @@ short:
   setting up a Car Thing with the scripts on a Mac.
 - **Published, not proven:** setting up a Car Thing from the browser
   (nothing has been written to a real one that way); panels updating
-  themselves from the hub; the board on a Chromecast screen beyond the two
-  screens tried; showing a speaker another app is using; names for panels.
+  themselves from the hub (seen once, on one panel); the board on a
+  Chromecast screen beyond the two screens tried; showing a speaker
+  another app is using; names for panels.
 - **Not there yet:** a return to stock, a sign-in, a setup without building
   the firmware yourself, receiver audio on other speakers, and knowing how
   far a panel can sit from its bridge.

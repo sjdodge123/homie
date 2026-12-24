@@ -22,7 +22,7 @@ There are three ways to change it.
 | Way | When | Status |
 |---|---|---|
 | [By cable](#by-cable) | The panel is plugged into the Mac that builds the firmware. | Works. This is how panels have been changed so far. |
-| [From the hub](#from-the-hub) | The panel is anywhere in reach of its bridge. | Written. The hub side runs live. The panel side has only been run against stand-in tools, so treat it as unproven on a real Car Thing. |
+| [From the hub](#from-the-hub) | The panel is anywhere in reach of its bridge. | Seen once, on one panel: offered on its screen, accepted with the knob, on the new version about twenty seconds later and still on it after a restart. Putting the old software back after an update that fails has only been run against stand-in tools. |
 | [Flash it again](prepare-a-car-thing.md) | A change to the kernel, or a panel a push cannot recover. | Works. |
 
 ## By cable

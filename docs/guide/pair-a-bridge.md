@@ -19,8 +19,8 @@ Be clear about this before you start.
 | A panel on the home network through an always-on Linux box | Proven at close range: the panel got its address from the home router and reached the hub, at about 170 KB a second with no lost pings. The panel was paired from its own side, over USB. |
 | The link starting by itself and surviving a restart | Proven. A panel was back on the network about 30 seconds after a restart. |
 | The **Pair this panel** screen, the hold-to-pair button, and pairing closing by itself | Proven on a Car Thing. |
-| A device actually pairing through that screen | **Not yet seen on a Car Thing.** |
-| How far a panel can be from its bridge | **Not measured.** |
+| A device actually pairing through that screen | Seen once: a Linux bridge paired with a panel while its pairing window was open, and the panel was on the network through it a second later. Not seen with a phone, or on a panel straight after its first install. |
+| How far a panel can be from its bridge | **Not measured** from the places panels are meant to live. |
 
 So the screen route below is how pairing is meant to work and what the
 firmware does, but the only pairings on record were made by hand. If the screen route does not work for you, use "By hand, over

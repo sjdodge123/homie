@@ -35,7 +35,7 @@ wrote it. Nobody outside that home has reported setting it up.
 | Each device getting its own page from the hub's address | **Works** | A phone gets the remote, anything bigger gets the desktop page. A TV has to be given the board's address by hand. |
 | Two panels on one hub | **Works** | |
 | Voice search from a panel | **Works** | Hold a button, say a song, pick a result. Speech is turned into text by a server in the house, and the music is lowered while Homie listens. |
-| Voice search from a phone or a laptop | **Partly** | The pages have it. A browser only allows the microphone on an https address, so it needs the https front in [Start the hub](hub.md), which has only been started from the compose file on a developer's machine. |
+| Voice search from a phone or a laptop | **Partly** | The pages have it. A browser only allows the microphone on an https address, so it needs an https front such as the one in [Start the hub](hub.md). The pages load through a front of that kind in the home Homie was written in; voice from a phone has not been tried there, and the compose file's own front has only been started on a developer's machine. |
 | Updating the hub | **Partly** | `docker compose pull` and `docker compose up -d` fetch the newest release. Only one version has been published so far, so nobody has yet seen an update arrive, by hand or through an automatic updater. |
 | A sign-in | **Not yet** | The hub has none. Anyone who can reach its address can control the music. Keep it on the home network. |
 
@@ -67,8 +67,8 @@ wrote it. Nobody outside that home has reported setting it up.
 | A panel on the home network through an always-on Linux box | **Works** | At close range: the panel got its address from the home router and reached the hub, at about 170 KB a second with no lost pings. The panel was paired from its own side, over USB. |
 | The link starting by itself and surviving a restart | **Works** | Back on the network about 30 seconds after a restart. |
 | The **Pair this panel** screen, the hold-to-pair button and pairing closing by itself | **Works** | On a Car Thing. |
-| A device actually pairing through that screen | **Not yet** | Not seen on a Car Thing, on a new panel or after a hold. |
-| How far a panel can be from its bridge | **Not yet** | Not measured. |
+| A device actually pairing through that screen | **Partly** | Seen once: a Linux bridge paired with a panel while its pairing window was open, and the panel was on the network through it a second later. Not seen with a phone, or on a panel straight after its first install. |
+| How far a panel can be from its bridge | **Not yet** | Not measured from the places panels are meant to live. |
 
 ## Updating a panel
 
@@ -76,7 +76,7 @@ wrote it. Nobody outside that home has reported setting it up.
 |---|---|---|
 | A change to a page reaching every panel | **Works** | The pages are part of the hub, so upgrading the hub is enough. |
 | New panel software by cable | **Works** | `scripts/push-firmware.sh`. This is how panels have been changed so far. |
-| A panel updating itself from the hub | **Partly** | The hub holds signed builds, and a panel plugged into any computer is meant to offer the newest on its own screen. The hub side runs live. The panel side has only been run against stand-in tools. See [Update a panel](updating.md). |
+| A panel updating itself from the hub | **Partly** | The hub holds signed builds, and a panel plugged into any computer offers the newest on its own screen. Seen once, on one panel: it offered the update, the knob accepted it, it was on the new version about twenty seconds later and still on it after a restart. Putting the old software back after an update that fails has only been run against stand-in tools. See [Update a panel](updating.md). |
 
 ## Speakers and screens
 
