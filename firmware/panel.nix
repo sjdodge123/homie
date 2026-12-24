@@ -3,10 +3,23 @@
   config,
   pkgs,
   lib,
+  nixos-superbird,
   ...
 }:
 let
   cfg = config.homie;
+
+  # nixos-superbird's settings for the screen manager, with its idle timer
+  # switched off. Left alone, the screen manager turns the display off after
+  # five minutes without input, underneath whatever the browser is showing
+  # (Homie's screensaver, or "do not unplug" in the middle of an update),
+  # and throws away the first second or two of knob clicks while it wakes.
+  # A panel's screen is Homie's to manage. The build stops if the line this
+  # changes is no longer there, rather than quietly leaving the timer on.
+  westonIni = pkgs.runCommand "homie-weston.ini" { } ''
+    sed 's/^#idle-time=0$/idle-time=0/' ${nixos-superbird}/modules/gui/resources/weston.ini > $out
+    grep -qx 'idle-time=0' $out
+  '';
 
   # The public half of the key that signs firmware updates. It is made by
   # scripts/publish-firmware.sh, which keeps the private half beside it.
@@ -216,7 +229,7 @@ in
 
   config = {
     superbird.name = "Homie";
-    superbird.version = "v0.0.11";
+    superbird.version = "v0.0.12";
     superbird.description = "Homie panel firmware (proof of concept)";
 
     superbird.bluetooth.name = "Homie Panel";
@@ -230,6 +243,8 @@ in
     # ---- Screen -----------------------------------------------------------
 
     superbird.gui.app = "${kiosk}";
+
+    environment.etc."weston/weston.ini".source = lib.mkForce westonIni;
 
     services.static-web-server = {
       enable = true;
