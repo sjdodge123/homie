@@ -1,8 +1,9 @@
 /*
  * Small things every page of the site shares: Homie in the top bar, the tab
  * icon, and links to the repository (hidden until site-config.js names it).
- * The front page adds the stage where Homie shows his moods, and looks for a
- * copy of the demo published beside the site.
+ * The front page adds the stage where Homie shows his moods and the small
+ * Homies beside its scenes, and looks for a copy of the demo published
+ * beside the site.
  *
  * Homie is drawn by the project's own code: assets/homie/ holds copies of
  * ui/js/sprites.js and ui/js/characters.js.
@@ -57,6 +58,31 @@
       if (icon) icon.href = small.toDataURL('image/png');
     } catch (e) { /* a missing drawing is never worth a broken page */ }
   }
+
+  // ---- Small Homies beside the scenes -------------------------------------
+  // <canvas data-homie="danceKids" data-bpm="112"> loops that animation.
+  // With data-once it is a reaction: played through, a pause, then again.
+  // With reduced motion each one holds a single still pose and nothing repeats.
+  var still = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  all('canvas[data-homie]').forEach(function (canvas) {
+    var small;
+    try { small = H.sprites.create(canvas, { character: H.characters.defaultId }); } catch (e) { return; }
+    var anim = canvas.getAttribute('data-homie');
+    var bpm = parseFloat(canvas.getAttribute('data-bpm')) || null;
+    if (!canvas.hasAttribute('data-once') || still) {
+      small.play(anim, { bpm: bpm, epoch: Date.now() });
+      return;
+    }
+    (function replay() {
+      small.play(anim, {
+        once: true,
+        onDone: function () {
+          small.play('idle');
+          setTimeout(replay, 2200);
+        }
+      });
+    })();
+  });
 
   // ---- The stage on the front page ---------------------------------------
   // What he does and when are from the tables in ui/README.md.

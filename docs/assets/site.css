@@ -69,7 +69,7 @@ img { max-width: 100%; height: auto; display: block; }
 .btn.is-main:hover { background: var(--ink); border-color: var(--ink); color: #15121f; }
 
 .label { font: 700 0.8rem var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--teal); margin: 0 0 12px; }
-.label.is-amber { color: var(--amber); }
+.label.is-gold { color: var(--gold); }
 
 /* ---- Hero -------------------------------------------------------------- */
 
@@ -90,16 +90,9 @@ img { max-width: 100%; height: auto; display: block; }
 .moods button[aria-pressed="true"] { color: #10231f; background: var(--teal); border-color: var(--teal); }
 .stage small { display: block; margin-top: 12px; color: var(--ink-3); font-size: 0.82rem; }
 
-/* The honest line under the hero. Amber is the project's "pay attention". */
-.standing { background: var(--amber-bg); border-top: 2px solid var(--amber); border-bottom: 2px solid var(--amber); }
-.standing .wrap { padding-top: 16px; padding-bottom: 16px; display: flex; gap: 10px 18px; flex-wrap: wrap; align-items: baseline; }
-.standing b { font: 700 0.85rem var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--amber); }
-.standing p { margin: 0; flex: 1 1 28em; }
-
 /* ---- Sections ---------------------------------------------------------- */
 
 section { padding: 56px 0; border-top: 2px solid var(--line); }
-section.first { border-top: 0; }
 section h2 { font-size: clamp(1.6rem, 3.2vw, 2.2rem); margin-bottom: 14px; }
 section .intro { color: var(--ink-2); max-width: 44em; font-size: 1.05rem; }
 
@@ -108,6 +101,42 @@ section .intro { color: var(--ink-2); max-width: 44em; font-size: 1.05rem; }
 .card h3 { font-size: 1.1rem; margin-bottom: 8px; }
 .card p { color: var(--ink-2); margin: 0; font-size: 0.98rem; }
 .card p + p { margin-top: 0.7em; }
+
+/* ---- Scenes from a house ------------------------------------------------ */
+
+.scenes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 26px 0 0; padding: 0; list-style: none; }
+.scene { background: var(--bg-2); border: 2px solid var(--line); padding: 20px; display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 20px; align-items: start; }
+.scene canvas { width: 120px; height: 120px; background: var(--bg); border: 2px solid var(--line); }
+.scene .when { font: 700 0.75rem var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--gold); margin: 0 0 8px; }
+.scene h3 { font-size: 1.15rem; margin-bottom: 8px; }
+.scene p { color: var(--ink-2); margin: 0; font-size: 0.98rem; }
+
+/* ---- Why a Car Thing ---------------------------------------------------- */
+
+.split { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px 40px; align-items: start; margin-top: 6px; }
+.kit { margin: 0; padding: 20px; list-style: none; background: var(--bg-2); border: 2px solid var(--line); }
+.kit li { position: relative; padding: 0 0 12px 26px; color: var(--ink-2); font-size: 0.98rem; }
+.kit li:last-child { padding-bottom: 0; }
+.kit li::before { content: ""; position: absolute; left: 0; top: 0.42em; width: 12px; height: 12px; background: var(--teal); }
+.kit b { color: var(--ink); }
+
+/* ---- Where Homie is going ----------------------------------------------- */
+/* A dashed edge says "not built yet" without a word: everything that works
+   today on this page sits in a solid box. */
+
+.cards.is-next { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.cards.is-next .card { border-style: dashed; }
+.cards.is-next .card h3 { color: var(--gold); }
+
+/* ---- Free and open ------------------------------------------------------ */
+
+.facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; margin: 26px 0 0; padding: 0; list-style: none; border: 2px solid var(--line); background: var(--bg-2); }
+.facts li { padding: 22px; border-right: 2px solid var(--line); }
+.facts li:last-child { border-right: 0; }
+.facts h3 { font-size: 1.7rem; color: var(--teal); margin-bottom: 8px; }
+.facts p { margin: 0; color: var(--ink-2); font-size: 0.98rem; }
+
+.more { margin: 26px 0 0; color: var(--ink-2); display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; }
 
 /* ---- Screenshots ------------------------------------------------------- */
 
@@ -139,29 +168,9 @@ figure { margin: 0; }
 .steps li { counter-increment: step; position: relative; padding-left: 52px; color: var(--ink-2); }
 .steps li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 34px; height: 34px; background: var(--bg-3); border: 2px solid var(--line); color: var(--teal); font: 700 1rem/30px var(--mono); text-align: center; }
 .steps li b { color: var(--ink); }
-
-/* ---- Where it stands --------------------------------------------------- */
-
-.cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 28px; }
-.col { background: var(--bg-2); border: 2px solid var(--line); padding: 20px; }
-.col h3 { font-size: 1.05rem; margin-bottom: 4px; }
-.col .sub { color: var(--ink-3); font-size: 0.88rem; margin-bottom: 14px; }
-.col ul { margin: 0; padding: 0; list-style: none; }
-.col li { position: relative; padding: 0 0 10px 26px; color: var(--ink-2); font-size: 0.95rem; }
-.col li::before { content: ""; position: absolute; left: 0; top: 0.42em; width: 12px; height: 12px; }
-.col.is-yes { border-color: var(--teal-dim); }
-.col.is-yes h3 { color: var(--teal); }
-.col.is-yes li::before { background: var(--teal); }
-.col.is-part h3 { color: var(--gold); }
-.col.is-part li::before { border: 2px solid var(--gold); }
-.col.is-no { border-color: #6b3a32; }
-.col.is-no h3 { color: var(--coral); }
-.col.is-no li::before { border: 2px solid var(--coral); }
-
-.warn { margin-top: 22px; background: var(--amber-bg); border: 2px solid var(--amber); padding: 20px; max-width: 54em; }
-.warn h3 { color: var(--amber); font-size: 1.05rem; margin-bottom: 8px; }
-.warn p { margin: 0 0 0.7em; }
-.warn p:last-child { margin: 0; }
+.steps.is-big { gap: 18px; margin-top: 22px; font-size: 1.05rem; }
+.steps.is-big li { padding-left: 64px; min-height: 46px; }
+.steps.is-big li::before { width: 46px; height: 46px; font: 700 1.3rem/42px var(--mono); background: var(--teal); border-color: var(--teal); color: #10231f; }
 
 /* ---- Get started ------------------------------------------------------- */
 
@@ -206,6 +215,7 @@ footer a { color: var(--ink-2); }
 .doc td { color: #d9d4ec; }
 .doc hr { border: 0; border-top: 2px solid var(--line); margin: 2em 0; }
 .doc .outside { color: var(--ink-2); border-bottom: 1px dotted var(--ink-3); }
+.doc img { border: 2px solid var(--line); background: #0d0b14; max-width: min(100%, 560px); }
 .doc-foot { margin-top: 3em; padding-top: 1em; border-top: 2px solid var(--line); display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; font-size: 0.95rem; }
 
 /* ---- Narrow screens ---------------------------------------------------- */
@@ -216,7 +226,12 @@ footer a { color: var(--ink-2); }
   .flow { grid-template-columns: minmax(0, 1fr); }
   .flow > div { border-right: 0; border-bottom: 2px solid var(--line); }
   .flow > div:last-child { border-bottom: 0; }
-  .cols { grid-template-columns: minmax(0, 1fr); }
+  .scenes { grid-template-columns: minmax(0, 1fr); }
+  .cards.is-next { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .split { grid-template-columns: minmax(0, 1fr); }
+  .facts { grid-template-columns: minmax(0, 1fr); }
+  .facts li { border-right: 0; border-bottom: 2px solid var(--line); }
+  .facts li:last-child { border-bottom: 0; }
   .shot.is-3, .shot.is-4, .shot.is-5, .shot.is-6, .shot.is-7, .shot.is-8, .shot.is-9 { grid-column: span 12; }
   .shot.is-phone img { max-width: 300px; }
   .guide { grid-template-columns: minmax(0, 1fr); gap: 22px; }
@@ -231,6 +246,11 @@ footer a { color: var(--ink-2); }
   section { padding: 40px 0; }
   .stage { padding: 16px; }
   .stage canvas { width: 120px; height: 120px; }
+  .scene { grid-template-columns: 80px minmax(0, 1fr); gap: 14px; padding: 16px; }
+  .cards.is-next { grid-template-columns: minmax(0, 1fr); }
+  .scene canvas { width: 80px; height: 80px; }
+  .steps.is-big li { padding-left: 52px; }
+  .steps.is-big li::before { width: 38px; height: 38px; font: 700 1.1rem/34px var(--mono); }
   .bubble { margin-bottom: 24px; font-size: 0.85rem; }
   .top nav { gap: 2px 14px; font-size: 0.9rem; }
 }

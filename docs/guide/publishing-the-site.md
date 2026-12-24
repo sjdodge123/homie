@@ -11,14 +11,32 @@ other path.
 
 | Path | What it is |
 |---|---|
-| `index.html` | The front page. |
+| `index.html` | The front page. It sells the vision: see "Two pages, two jobs" below. |
 | `guide/index.html` | Shows the guide's pages inside the site: `guide/?p=hub` shows `guide/hub.md`. |
-| `guide/*.md` | The guide itself, as Markdown, so GitHub shows it too. `guide/README.md` is its contents page, and the list of pages in the viewer is read from the links in it. |
+| `guide/*.md` | The guide itself, as Markdown, so GitHub shows it too. `guide/README.md` is its contents page, and the list of pages in the viewer is read from the links in it. `guide/status.md` is the one list of what works today. |
 | `assets/site.css`, `assets/site.js`, `assets/guide.js` | The look, Homie on the page, and the small Markdown reader. |
 | `assets/site-config.js` | **The repository's address.** See below. |
 | `assets/homie/` | Copies of `ui/js/sprites.js` and `ui/js/characters.js`, so the site draws Homie with the project's own code. |
 | `assets/img/` | Screenshots. |
 | `.nojekyll` | Tells GitHub Pages to serve the files as they are. Without it GitHub would turn the Markdown into pages of its own and the viewer would find nothing to read. |
+
+## Two pages, two jobs
+
+The front page and the guide are written to different rules, on purpose.
+
+- **The front page sells the vision.** It says what living with Homie is
+  like and where Homie is going, without a caveat on every line. One rule
+  holds it back: it does not state as a present fact that a particular
+  unfinished thing works today. Things that are not finished go under
+  "Where Homie is going", in the future tense. The page carries one quiet
+  link to the list below.
+- **The guide is the ground truth.** It says only what is really published
+  and tested, and says plainly what is unproven.
+  [What works today](status.md) is the single list. The README and the other
+  guide pages point at it and do not keep lists of their own.
+
+When something is proven, change its line in `guide/status.md`. When it is
+finished, it can move out of "Where Homie is going" on the front page.
 
 ## Where the repository's address is written
 
@@ -148,11 +166,15 @@ newer ones.
 
 Two things to keep in mind with this way:
 
-- **The demo must stay pretend.** `ui/desktop.html` does not load the real
-  USB engine today, so "Add a Car Thing" on the published demo is a
-  rehearsal. If that page ever loads `js/flasher.js`, the published copy
-  becomes a page that can write to a Car Thing, on a public address. Decide
-  then whether the demo should still include it.
+- **The demo's desktop page now carries the real flasher.**
+  `ui/desktop.html` loads `js/flasher.js`, so a copy of `ui/` published
+  this way includes a page that can reach a Car Thing over USB, on a public
+  https address. As the code reads, "Add a Car Thing" there stops at its
+  second screen, because a published site has no panel software at the
+  address a hub would serve it from, and nothing is installed without it.
+  That has not been tried on a published copy. Decide before turning this
+  workflow on whether the demo should include that page at all. Leaving
+  `desktop.html` out of the copy is the simple way to be sure.
 - The demo's pages ask for `/homie/health` to see whether a hub is serving
   them. On GitHub Pages that is one failed request in the browser's console,
   and the pages fall back to pretend music. That is expected.
@@ -174,10 +196,14 @@ and serving the result from a sub-path. It has not been run on GitHub.
   Chrome at each device's own size: 800 by 480 for the panel, 390 by 760 for
   the phone, 1280 by 720 for the board, 1280 by 760 for the desktop page.
   The pairing and update screens are `firmware/panel/connect.html` with
-  made-up `bt.json` and `update.json` beside it. Retake them when a page
-  changes its look.
-- **Where it stands.** The front page's three lists repeat the README's
-  checklist. When a box is ticked there, move the line here.
+  made-up `bt.json` and `update.json` beside it. The Add a Car Thing picture
+  is the desktop page's flow in its rehearsal mode,
+  `desktop.html?setup=1&flasher=mock`. Retake them when a page changes its
+  look. The front page uses the panel, phone, board, desktop, setup and
+  update-ready pictures; the guide uses the pairing and the two update ones.
+- **What works today.** `guide/status.md` is the only list. The README
+  carries a few lines that sum it up, under "Where it stands": keep those in
+  step. The front page does not repeat it.
 
 ## Copying the guide to a GitHub wiki
 
