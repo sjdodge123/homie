@@ -28,6 +28,13 @@ Flashing from Linux or Windows is not covered: `scripts/flash-panel.sh` would
 need changing first. `scripts/setup-flash-tools.sh` does have a Linux branch
 for installing the tools themselves.
 
+The desktop page's **Add a Car Thing** button is a second way to do the
+backing up and flashing, from Chrome or Edge on a laptop or desktop, with no
+flashing tools installed. It still needs the firmware built as above, and
+nothing has been written to a real Car Thing with it yet. What it needs and
+how far it has been taken are in
+[Add a Car Thing from the browser](add-a-car-thing.md).
+
 ## For the Bluetooth bridge
 
 A Car Thing has no Wi-Fi. It reaches the hub over Bluetooth, through a device
@@ -38,8 +45,9 @@ reach of each panel:
   trying it. A phone leaves the house, so it is not a permanent answer.
 - **An always-on Linux box with a Bluetooth adapter**, `bluez` and
   `bluez-tools`, and a network bridge interface (such as `br0`) on the home
-  network. This is the permanent answer. The README names a Raspberry Pi
-  as one such box; what its checklist records is one always-on Linux box.
+  network. This is the permanent answer. A Raspberry Pi is the usual
+  example of such a box; the one that has been tried is another always-on
+  Linux box.
 
 How far a panel can be from its bridge has not been measured. See
 [Pair it to a bridge](pair-a-bridge.md).

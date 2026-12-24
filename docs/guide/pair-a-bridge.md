@@ -23,8 +23,7 @@ Be clear about this before you start.
 | How far a panel can be from its bridge | **Not measured.** |
 
 So the screen route below is how pairing is meant to work and what the
-firmware does, but the only pairings the project's checklist records were
-made by hand. If the screen route does not work for you, use "By hand, over
+firmware does, but the only pairings on record were made by hand. If the screen route does not work for you, use "By hand, over
 the cable" at the end.
 
 ## How a panel behaves
@@ -45,6 +44,11 @@ This is what the panel's link service does (`firmware/panel/bt-link.sh`):
 
 On the screen Homie cups an ear while pairing is open, thinks while a device
 is part-way through, and cheers when one has paired.
+
+![The panel's pairing screen: Pair this panel, three numbered steps, and Homie cupping an ear.](../assets/img/panel-pairing.png)
+
+That picture is the panel's own page shown in a desktop browser with a
+made-up Bluetooth address. It is not a photograph of a Car Thing.
 
 ## With an Android phone
 
@@ -115,13 +119,13 @@ confirm a passkey, answer yes. The panel should then connect to the box by
 itself and go looking for the hub.
 
 These commands follow from what the panel's firmware does and from how
-`bluetoothctl` works. They have not been run as written here, and the
-checklist does not yet record a pairing made through the screen. If it does
+`bluetoothctl` works. They have not been run as written here, and no
+pairing made through the screen is on record yet. If it does
 not work, use the next section.
 
 ## By hand, over the cable
 
-This is how the pairings in the checklist were made. The repository does not
+This is how the pairings on record were made. The repository does not
 record the exact commands, so what follows is the general shape, put together
 from how the scripts reach a panel.
 

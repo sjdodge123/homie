@@ -66,14 +66,17 @@ switches are described in `ui/README.md`.
 
 ## Rehearse "Add a Car Thing"
 
-Open `desktop.html?setup=1`, from either of the servers above.
+Open `desktop.html?setup=1&flasher=mock`, from either of the servers above.
 
 This walks through the nine screens of the guided setup with a pretend USB
-engine. It touches no device and saves no file. A strip of switches along
-the bottom chooses what goes wrong next, so every way back can be walked.
+flasher. It touches no device and saves no file, and every screen says
+"Rehearsal". A strip of switches along the bottom chooses what goes wrong
+next, so every way back can be walked.
 
-It is a rehearsal of what setup will be, not a way to set up a Car Thing. For
-that, see [Prepare a Car Thing](prepare-a-car-thing.md).
+**Keep `flasher=mock` in the address.** Without it the same page loads the
+real flasher, which can reach a Car Thing plugged into the computer. That is
+the real thing, described in
+[Add a Car Thing from the browser](add-a-car-thing.md).
 
 ## A panel with no hub
 
