@@ -10,7 +10,7 @@ server. The hub comes as a published image, `ghcr.io/sjdodge123/homie-hub`,
 for the two kinds of processor home servers have (amd64 and arm64), with its
 pages inside.
 
-> **How far this has been taken.** Version 0.1.0 is published for both
+> **How far this has been taken.** Version 0.1.1 is published for both
 > kinds of processor and can be pulled without signing in to anything. It
 > runs in the home Homie was written in, on a NAS. The compose file as
 > downloaded has been started on a developer's machine, where the hub

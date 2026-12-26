@@ -120,7 +120,7 @@ Car Thing and put nothing at risk.
 
    Open `http://YOUR_SERVER_IP:8380` on a phone or a laptop. You can stop
    here and have a shared queue with no Car Thing at all. The image is
-   `ghcr.io/sjdodge123/homie-hub`, version 0.1.0, for amd64 and arm64.
+   `ghcr.io/sjdodge123/homie-hub`, version 0.1.1, for amd64 and arm64.
    [Start the hub](docs/guide/hub.md),
    [Open the hub](docs/guide/open-the-hub.md).
 3. **Prepare a Car Thing.** On a Mac, with a direct USB-C to USB-C data
